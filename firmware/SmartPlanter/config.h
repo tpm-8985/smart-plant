@@ -23,8 +23,8 @@ const uint8_t PIN_FAN_INB    = 10;   // 淯瑋：風扇的控制訊號
 const bool    RELAY_ACTIVE_LOW = true;  // 玟君：繼電器是否為低電位觸發（true / false）
 
 // ===== 感測器校正 =====
-const int SOIL_RAW_DRY = 424;  // 乾燥端點的原始讀值
-const int SOIL_RAW_WET = 105;  // 濕潤端點的原始讀值
+const int SOIL_RAW_DRY = 450;  // 乾燥端點的原始讀值
+const int SOIL_RAW_WET = 270;  // 濕潤端點的原始讀值
 
 // ===== 量測（建瑄）=====
 const unsigned long SAMPLE_INTERVAL_MS = 1000;  // 多久量一次土壤濕度（毫秒）
