@@ -11,6 +11,7 @@
 
 #include "config.h"
 #include "interfaces.h"
+#include "MoistureDisplay.h"
 
 // 模擬感測器資料
 int simMoisture = 50;
@@ -36,7 +37,7 @@ void handleSerialCommands();
 //   1. 啟動 Serial（鮑率自訂，Serial Monitor 要設成一樣）
 //   2. 最先呼叫 actuatorsInit()，確保開機時水泵、風扇都是關的
 //   3. 呼叫 soilInit()、safetyInit()、controlInit()、wifiInit()、mailInit()
-//   4. 先量一次土壤濕度，讓第一圈 loop 就有值可用
+//   4. 初始化 OLED 並顯示第一筆土壤濕度，讓第一圈 loop 就有值可用
 //   5. 模擬模式時，印出可用的 Serial 指令
 // ------------------------------------------------------------
 void setup() {
@@ -48,8 +49,10 @@ void setup() {
   wifiInit();
   mailInit();
 
+  moistureDisplayBegin();
   latestMoisture = readSoilMoisture();
   lastSampleAt = millis();
+  moistureDisplayShow(latestMoisture);
 
 #if SIMULATE_SENSORS
   Serial.println("Simulation mode: M=20 sets moisture, W=1/0 sets water level");
@@ -93,10 +96,13 @@ void loop() {
   // 3. 控制狀態機
   controlUpdate(latestMoisture);
 
-  // 4. 定期輸出目前狀態
+  // 4. 有新讀值時更新 OLED 與序列輸出
+  if (newSample) {
+    moistureDisplayShow(latestMoisture);
 #if DEBUG_PRINT
-  if (newSample) printStatus();
+    printStatus();
 #endif
+  }
 
   // 5. 異常通知與連線維護
   updateAlerts(lowWater, latestMoisture);
