@@ -1,66 +1,47 @@
-# 智能澆水盆栽 Smart Watering Planter
+# 智慧澆水盆栽 Smart Planter
 
-國立臺灣師範大學 嵌入式系統設計（CSC0027）第 8 組期末專題。
+以 Arduino UNO R4 WiFi 偵測土壤濕度，自動澆水維持目標濕度，並在 LED 點陣顯示濕度。
 
-系統感測盆栽土壤濕度，過乾時依缺水程度自動補水並等待滲透後重新量測，過濕時啟動風扇加速乾燥；水箱低水位時強制停泵，並以蜂鳴器與 Email 通知使用者。
+## 功能
 
-## 資料夾結構
+- **自適應澆水**：連續 10 秒的讀值都低於 30% 時開始補水，目標補到 55%。每輪依缺水量計算澆水時間，
+  澆完等待水分滲透、讀值平穩後再判斷，仍連續低於 55% 就再澆一輪，達到目標即停止。
+- **LED 點陣顯示**：即時顯示平均濕度與系統狀態。
+- **低水位保護**：水箱水位不足時停止水泵、蜂鳴器鳴叫，並寄 Email 通知。
+- **過濕風乾**：平均濕度過高且讀值平穩時開啟風扇，降低後自動關閉。
+- **感測器異常保護**：讀值異常時停止所有致動器並寄 Email 通知。
 
+## 檔案
+
+| 檔案 | 內容 |
+|---|---|
+| `SmartPlanter.ino` | 主程式：主迴圈、Serial 輸出與指令 |
+| `config.h` | 所有腳位、校正值與控制參數 |
+| `interfaces.h` | 各模組對外提供的函式 |
+| `soil_sensor.cpp` | 土壤濕度量測、連續確認、平穩判斷 |
+| `control.cpp` | 控制狀態機與自適應澆水演算法 |
+| `display.cpp` | LED 點陣顯示 |
+| `safety.cpp` | 水位偵測與低水位保護 |
+| `actuators.cpp` | 水泵、風扇、蜂鳴器 |
+| `wifi_service.*`、`mail_service.*` | Wi-Fi 連線與 Email 通知 |
+| `secrets.example.h` | 帳密範本，複製為 `secrets.h` 後填入（`secrets.h` 不繳交） |
+| `tools/log_serial.py` | 將 Serial 輸出存成 CSV，供實驗分析 |
+
+## 切換澆水模式
+
+修改 `config.h` 的 `WATERING_MODE` 後重新上傳：
+
+```cpp
+constexpr WateringMode WATERING_MODE = WateringMode::Adaptive;  // 自適應澆水（預設）
+constexpr WateringMode WATERING_MODE = WateringMode::Fixed;     // 固定澆水，每輪 FIXED_WATER_MS
 ```
-smart-watering-planter/
-├── firmware/SmartPlanter/   Arduino 程式（用 Arduino IDE 開啟 SmartPlanter.ino）
-│   ├── SmartPlanter.ino     主程式（建瑄）
-│   ├── interfaces.h         全組共用的函式介面（建瑄）
-│   ├── config.h             腳位、校正值、控制參數（各項標註負責人）
-│   ├── soil_sensor.cpp      土壤感測（淯瑋）
-│   ├── control.cpp          控制狀態機（明杰）
-│   ├── actuators.cpp        水泵、風扇、蜂鳴器（玟君）
-│   ├── safety.cpp           水位與安全保護（娟華）
-│   ├── wifi_service.cpp     Wi-Fi 連線（承儒）
-│   ├── mail_service.cpp    Email 通知（承儒）
-│   └── secrets.example.h   本機 Wi-Fi 與寄信資料範本
-├── docs/main-flow.md        主迴圈流程圖與控制狀態機
-└── data/                    實驗數據
-```
 
-## 分組
+## LED 點陣說明
 
-| 開發板 | 成員 | 負責 |
-|---|---|---|
-| Board A：UNO R4 WiFi | 建瑄、承儒 | 主程式、系統整合、Wi-Fi、Email |
-| Board B | 淯瑋、明杰 | 土壤感測、校正、控制狀態機 |
-| Board C | 玟君、娟華 | 水泵、繼電器、風扇、水位、蜂鳴器、安全保護 |
-
-最終成品只有一塊 **Arduino UNO R4 WiFi**，所有模組合成同一個程式，在這塊板子上執行。Board B、C 只是讓各組在整合前能同時測試自己的部分；測試時接線也請照 `config.h` 的腳位，整合到同一塊板子時才不用改程式，也不會有兩個模組搶同一支腳。
-
-## 目前的狀態：骨架
-
-每個檔案只寫好函式名稱、負責人，以及每個函式要做到的功能與流程
-
-- 每個檔案開頭寫著這個檔案的工作、會用到的常數、以及依進度規劃表的時程。
-- 每個函式上方寫著誰會呼叫它、要做什麼、流程與注意事項。
-- 有回傳值的函式先放了一個暫時的 `return`，只是為了讓專案能編譯，實作時刪掉。
-- 在 Arduino IDE 按 Ctrl+Shift+F（Mac 是 Cmd+Shift+F）搜尋 `TODO(你的名字)`，就能找到自己要寫的地方。
-- `config.h` 列出了大家共用的常數名稱，數值由負責人決定後，把那一行的註解取消再填入。
-- 整體流程與每個狀態的轉換條件，以 `docs/main-flow.md` 為準。
-
-## 開始使用
-
-1. 用 Arduino IDE 開啟 `firmware/SmartPlanter/SmartPlanter.ino`，同資料夾的其他檔案會自動出現在分頁上。
-2. 選擇開發板：Board A B C 選 **Arduino UNO R4 WiFi**（第一次使用要先在開發板管理員安裝 Arduino UNO R4 Boards）
-3. 按「驗證」確認可以編譯成功。
-
-### Wi-Fi 與 Email
-
-把 `firmware/SmartPlanter/secrets.example.h` 複製到同一資料夾並命名為 `secrets.h`，再填入本機 Wi-Fi 與寄信資料。`secrets.h` 已列在 `.gitignore`，不要把憑證寫進其他會提交的檔案。沒有 `secrets.h` 時，韌體仍可編譯，但 Wi-Fi 與 Email 功能會停用。若憑證曾經提交或推送至遠端，請先在對應服務撤銷並更換。
-
-## 協作規則
-
-1. **每次開始工作前先 Pull**，拿到其他人最新的程式。
-2. **每週開一個新分支做事**，名稱用英文小寫加連字號，例如 `soil-calibration`、`email-alert`。不要直接改 `main`。
-3. **只改自己負責的檔案。** 需要動到別人的檔案，先跟對方說。
-4. **`interfaces.h` 只在週三會議討論後修改**，因為改了它，其他人的程式也要跟著改。
-5. **`config.h` 是共用的**，改腳位或參數前先在群組說一聲。
-6. 做完就 Commit 並 Push，到 GitHub 上開 Pull Request。**每週三由建瑄合併進 `main`**，合併前要能編譯成功。
-7. Commit 訊息寫清楚做了什麼，例如「新增土壤感測器乾濕端點校正」，不要只寫「更新」。
-8. 實作完成的部分，記得把 `TODO` 和暫時的 `return` 刪掉。
+| 位置 | 意義 |
+|---|---|
+| 中間數字 | 土壤濕度，例如 `45%`；感測器異常時顯示 `--` |
+| 右上角一點 | Wi-Fi 已連線 |
+| 最下排左側 | 水泵運轉中 |
+| 最下排中間 | 風扇運轉中 |
+| 最下排右側（閃爍） | 水箱低水位 |

@@ -1,9 +1,20 @@
-# Local device and email credentials
-firmware/SmartPlanter/secrets.h
+# 機密資料與個人設定：絕對不要上傳
+secrets.h
 
-# Arduino build output
-firmware/SmartPlanter/build/
+# 編譯產物
+build/
+*.bin
+*.hex
+*.elf
 
-# Editor and OS files
-.DS_Store
+# 編輯器
 .vscode/
+.idea/
+
+# 作業系統自動產生的檔案
+.DS_Store
+Thumbs.db
+desktop.ini
+.DS_Store
+**/secrets.h
+secrets.h

@@ -1,37 +1,138 @@
-// config.h — 腳位、校正值與控制參數　負責人：每一項各自標註
+// config.h — 系統參數設定
 //
-// 好幾個模組都會用到的常數集中定義在這裡，大家用同一個名稱，避免各寫各的數字。
-// 下面列出預計需要的常數，數值由負責人接線、實測或決定之後，
-// 把那一行的註解取消，再把 ? 換成實際的值。
-// 這是全組共用的檔案，修改前先在群組說一聲。
+// 所有腳位、校正值與控制參數集中在這個檔案。
+// 調整系統行為時只需要修改這裡，再重新編譯上傳即可。
 #pragma once
 #include <Arduino.h>
 
-// ===== 功能開關（建瑄）=====
-#define SIMULATE_SENSORS 0   // 1：感測模組改回傳假資料，沒有接硬體也能測試流程
-#define DEBUG_PRINT      1   // 1：在 Serial Monitor 定期印出系統狀態
+// ============================================================
+// 功能開關
+// ============================================================
+#define SIMULATE_SENSORS 0   // 1：以 Serial 指令輸入假的感測值，不接感測器也能測試流程
+#define DEBUG_PRINT      1   // 1：每次量測後在 Serial 輸出系統狀態
+#define CSV_LOG          1   // 1：狀態以 CSV 格式輸出，供 tools/log_serial.py 記錄；0：一般文字格式
 
-// ===== 腳位（接線圖確定後填入）=====
-const uint8_t PIN_SOIL_SENSOR  = A0; // 淯瑋：土壤感測器的類比輸出
-// const uint8_t PIN_SOIL_POWER   = ?;  // 淯瑋：感測器供電腳位（如果採用只在量測時通電）
-const uint8_t PIN_WATER_LEVEL  =  2;  // 娟華：浮球開關
-const bool WATER_LEVEL_ACTIVE_LOW = true;
-const uint8_t PIN_BUZZER       = 8;  // 娟華：有源蜂鳴器
-const uint8_t PIN_PUMP_RELAY   = 7;  // 玟君：水泵的繼電器
-const uint8_t PIN_FAN_INA    = 9;    // 淯瑋：風扇的控制訊號
-const uint8_t PIN_FAN_INB    = 10;   // 淯瑋：風扇的控制訊號
-const bool    RELAY_ACTIVE_LOW = true;  // 玟君：繼電器是否為低電位觸發（true / false）
+// ============================================================
+// 澆水模式
+//   Adaptive：自適應澆水，依「目標濕度與目前濕度的差距」計算每輪澆水時間（預設）
+//   Fixed   ：固定澆水，每輪都澆 FIXED_WATER_MS（對照實驗用）
+// 兩種模式的判斷流程相同：連續 CONFIRM_SAMPLES 次讀值都低於 MOISTURE_DRY 時開始補水，
+// 每輪澆完等待滲透後再判斷，仍連續低於 TARGET_MOISTURE 就再澆一輪，
+// 直到不再連續低於目標為止；差別只在每輪澆多久。
+// ============================================================
+enum class WateringMode { Adaptive, Fixed };
+constexpr WateringMode WATERING_MODE = WateringMode::Adaptive;
 
-// ===== 感測器校正 =====
-const int SOIL_RAW_DRY = 424;  // 乾燥端點的原始讀值
-const int SOIL_RAW_WET = 105;  // 濕潤端點的原始讀值
+constexpr unsigned long FIXED_WATER_MS = 3000UL;   // 固定澆水模式每輪的澆水時間
 
-// ===== 量測（建瑄）=====
-const unsigned long SAMPLE_INTERVAL_MS = 1000;  // 多久量一次土壤濕度（毫秒）
+// ============================================================
+// 補水門檻與自適應澆水參數
+// 使用兩個門檻形成遲滯：濕度降到 MOISTURE_DRY 以下才開始補水，一次補到 TARGET_MOISTURE。
+// 兩者之間的緩衝可減少水泵開關次數，也避免讀值雜訊使系統在門檻附近反覆啟動。
+// ============================================================
+constexpr int MOISTURE_DRY    = 30;                // 開始補水的門檻 (%)
+constexpr int TARGET_MOISTURE = 55;                // 補水的目標濕度 (%)
 
-// ===== 控制參數（明杰：依實驗決定）=====
-const int MOISTURE_DRY    = 30;  // 低於此值開始補水 (%)
-const int MOISTURE_TARGET = 45;  // 補水的目標濕度 (%)
-const int MOISTURE_WET    = 95;  // 高於此值啟動風扇 (%)；通知模組也用這個值判斷「過濕」
-const unsigned long SOAK_WAIT_MS = 30000UL;  // 補水後等待滲透的時間（毫秒）
-// 自適應澆水、遲滯等其他需要的參數，由明杰自行新增在這一段
+// 每輪澆水時間 = ADAPTIVE_MS_PER_PERCENT ×（目標濕度 − 平均濕度），並限制在最短與最長之間。
+// 係數依實測吸水速度決定：濕度 12–30% 時每澆 1 秒約上升 1.5%，
+// 為避免讀值延遲上升造成過量，每輪只補缺水量的約六成。
+constexpr unsigned long ADAPTIVE_MS_PER_PERCENT = 400UL;
+constexpr unsigned long ADAPTIVE_MIN_WATER_MS   = 2000UL;   // 水管需先充滿水，太短幾乎不會出水
+constexpr unsigned long ADAPTIVE_MAX_WATER_MS   = 10000UL;
+
+// 土壤非常乾時吸水很慢，一次澆太多會從表面流走，改用短脈衝先讓表層濕潤
+constexpr int           VERY_DRY_MOISTURE = 12;             // (%)
+constexpr unsigned long VERY_DRY_PULSE_MS = 3000UL;
+
+// 澆水後等待水分滲透到感測器：至少等 SOAK_MIN_WAIT_MS，讀值平穩後結束；
+// 讀值一直不平穩時，最多等 SOAK_MAX_WAIT_MS。實測水分約需 1 分鐘才會到達感測器。
+constexpr unsigned long SOAK_MIN_WAIT_MS = 60000UL;
+constexpr unsigned long SOAK_MAX_WAIT_MS = 90000UL;
+
+// 安全上限：連續澆滿 MAX_WATERING_ROUNDS 輪仍未達目標（例如感測器沒有插在土裡），
+// 就暫停自動澆水 WATERING_RETRY_MS 後再嘗試，避免一直抽水。
+constexpr uint8_t       MAX_WATERING_ROUNDS = 25;
+constexpr unsigned long WATERING_RETRY_MS   = 1800000UL;   // 30 分鐘
+
+// ============================================================
+// 過濕與風扇
+// 實測飽和土壤的讀值約 68%，因此過濕門檻設在 65%。
+// 濕度高於 MOISTURE_WET 且讀值平穩時開啟風扇，降到 MOISTURE_WET − DRYING_HYSTERESIS 以下才關閉。
+// ============================================================
+constexpr int MOISTURE_WET      = 65;   // (%)
+constexpr int DRYING_HYSTERESIS = 5;    // (%)
+
+// ============================================================
+// 腳位
+// ============================================================
+constexpr uint8_t PIN_SOIL_SENSOR = A0;   // 土壤濕度感測器類比輸出
+constexpr uint8_t PIN_WATER_LEVEL = 2;    // 紅外線水位感測器
+constexpr uint8_t PIN_BUZZER      = 8;    // 有源蜂鳴器
+constexpr uint8_t PIN_PUMP        = 7;    // 水泵控制（LR7843 MOSFET 模組）
+constexpr uint8_t PIN_FAN_INA     = 10;   // 風扇馬達驅動模組 INA
+constexpr uint8_t PIN_FAN_INB     = 9;    // 風扇馬達驅動模組 INB
+
+constexpr bool WATER_LEVEL_ACTIVE_LOW = true;    // 光束被遮斷（低水位）時讀到 LOW
+constexpr bool BUZZER_ACTIVE_LOW      = true;    // 蜂鳴器模組為低電位觸發
+constexpr bool PUMP_ACTIVE_LOW        = false;   // LR7843 為高電位觸發；改用低電位觸發繼電器時設 true
+
+// ============================================================
+// 土壤感測器
+// ============================================================
+constexpr uint8_t SOIL_ADC_BITS    = 10;                          // 類比讀值範圍 0–1023
+constexpr long    SOIL_ADC_MAX     = (1L << SOIL_ADC_BITS) - 1;
+constexpr uint8_t SOIL_RAW_SAMPLES = 8;                           // 每次量測連續讀取並平均的次數
+constexpr int     SOIL_RAW_DRY     = 450;                         // 乾燥端點的原始讀值（0%）
+constexpr int     SOIL_RAW_WET     = 250;                         // 濕潤端點的原始讀值（100%）
+
+constexpr unsigned long SAMPLE_INTERVAL_MS = 1000UL;   // 每 1 秒量測一次
+
+// 連續確認：最近 CONFIRM_SAMPLES 次讀值「每一次」都低於目標才判定需要澆水。
+// 讀值偶爾會突然跳高，用逐筆確認而不取平均，跳高的讀值不會被平均進去而影響判斷；
+// 只要其中有一次不低於目標，就不澆水。
+constexpr uint8_t CONFIRM_SAMPLES = 10;                // 即最近 10 秒
+
+// 讀值是否平穩：最近 STABLE_WINDOW 次量測的最高與最低值相差不超過 STABLE_MAX_RANGE
+constexpr uint8_t STABLE_WINDOW    = 20;               // 即最近 20 秒
+constexpr int     STABLE_MAX_RANGE = 5;                // (%)；需大於感測器本身的雜訊幅度
+
+// ============================================================
+// 水位安全
+// ============================================================
+constexpr unsigned long LOW_CONFIRM_MS     = 1000UL;   // 光束持續被遮斷多久才判定低水位
+constexpr unsigned long RECOVER_CONFIRM_MS = 5000UL;   // 光束持續恢復多久才解除低水位
+constexpr unsigned long BEEP_HALF_MS       = 500UL;    // 低水位時蜂鳴器響、停各多久
+
+// ============================================================
+// Serial 與模擬模式
+// ============================================================
+constexpr unsigned long SERIAL_BAUD               = 115200UL;
+constexpr unsigned long SERIAL_STARTUP_WAIT_MS    = 2000UL;   // 開機時最多等待電腦連線的時間
+constexpr unsigned int  SERIAL_COMMAND_MAX_LENGTH = 40;
+constexpr int           SIM_INITIAL_MOISTURE      = 50;
+constexpr bool          SIM_INITIAL_LOW_WATER     = false;
+
+// ============================================================
+// 網路與 Email 通知
+// Wi-Fi 帳密與 Gmail 應用程式密碼寫在 secrets.h（不上傳、不繳交）。
+// ============================================================
+constexpr const char*   DEFAULT_SMTP_HOST              = "smtp.gmail.com";
+constexpr uint16_t      DEFAULT_SMTP_PORT              = 465;
+constexpr unsigned long WIFI_RETRY_MS                  = 30000UL;   // Wi-Fi 斷線時的重連間隔
+constexpr unsigned long SMTP_RETRY_MS                  = 60000UL;   // 寄信失敗時的重試間隔
+constexpr unsigned long SMTP_RESPONSE_MS               = 8000UL;    // 等待郵件伺服器回應的逾時
+constexpr int           SMTP_RESPONSE_BYTES_PER_UPDATE = 128;
+constexpr unsigned int  SMTP_RESPONSE_MAX_LINE_LENGTH  = 512;
+
+// ============================================================
+// 編譯時檢查參數是否合理
+// ============================================================
+static_assert(SOIL_RAW_DRY > SOIL_RAW_WET, "SOIL_RAW_DRY must be greater than SOIL_RAW_WET");
+static_assert(SOIL_RAW_SAMPLES > 0, "SOIL_RAW_SAMPLES must be positive");
+static_assert(CONFIRM_SAMPLES > 0 && CONFIRM_SAMPLES <= STABLE_WINDOW,
+              "CONFIRM_SAMPLES must be between 1 and STABLE_WINDOW");
+static_assert(ADAPTIVE_MIN_WATER_MS <= ADAPTIVE_MAX_WATER_MS, "Invalid adaptive watering range");
+static_assert(FIXED_WATER_MS > 0, "FIXED_WATER_MS must be positive");
+static_assert(SOAK_MIN_WAIT_MS <= SOAK_MAX_WAIT_MS, "SOAK_MIN_WAIT_MS must not exceed SOAK_MAX_WAIT_MS");
+static_assert(0 < MOISTURE_DRY && MOISTURE_DRY < TARGET_MOISTURE && TARGET_MOISTURE < MOISTURE_WET,
+              "Thresholds must satisfy 0 < MOISTURE_DRY < TARGET_MOISTURE < MOISTURE_WET");

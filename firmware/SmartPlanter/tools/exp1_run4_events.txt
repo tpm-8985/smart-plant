@@ -1,0 +1,3 @@
+2026-12-02 20:40:48  WiFi connected. IP: 0.0.0.0
+2026-12-02 20:40:58  SMTP failed; retry after 60s while alert remains active.
+2026-12-02 20:42:05  SMTP accepted alert (delivery not guaranteed).

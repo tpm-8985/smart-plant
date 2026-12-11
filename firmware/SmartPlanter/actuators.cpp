@@ -1,91 +1,73 @@
-
+// actuators.cpp — 水泵、風扇與蜂鳴器
+//
+// 水泵：LR7843 MOSFET 模組，控制腳輸出觸發電位時水泵運轉
+// 風扇：馬達驅動模組，INA = LOW、INB = HIGH 時運轉，兩腳都 LOW 時停止
+// 蜂鳴器：有源蜂鳴器模組
 #include "config.h"
 #include "interfaces.h"
 
-// 記錄致動器的軟體狀態
 static bool pumpRunning = false;
-static bool fanRunning = false;
+static bool fanRunning  = false;
 
-// 繼電器電位設定
-// RELAY_ACTIVE_LOW = true：LOW 開啟、HIGH 關閉
-static uint8_t relayOnLevel() {
-    return RELAY_ACTIVE_LOW ? LOW : HIGH;
+static uint8_t pumpLevel(bool on) {
+  return (on != PUMP_ACTIVE_LOW) ? HIGH : LOW;
 }
 
-static uint8_t relayOffLevel() {
-    return RELAY_ACTIVE_LOW ? HIGH : LOW;
+static uint8_t buzzerLevel(bool on) {
+  return (on != BUZZER_ACTIVE_LOW) ? HIGH : LOW;
 }
 
-// ======================================
-// 初始化所有致動器
-// ======================================
+// 先寫入「關閉」電位再設為輸出，避免開機瞬間致動器誤動作
 void actuatorsInit() {
+  digitalWrite(PIN_PUMP, pumpLevel(false));
+  pinMode(PIN_PUMP, OUTPUT);
 
-    // 1. 水泵：先設定關閉電位
-    digitalWrite(PIN_PUMP_RELAY, relayOffLevel());
-    pinMode(PIN_PUMP_RELAY, OUTPUT);
+  digitalWrite(PIN_FAN_INA, LOW);
+  digitalWrite(PIN_FAN_INB, LOW);
+  pinMode(PIN_FAN_INA, OUTPUT);
+  pinMode(PIN_FAN_INB, OUTPUT);
 
-    // 2. 風扇：兩個控制訊號都設 LOW
-    digitalWrite(PIN_FAN_INA, LOW);
-    digitalWrite(PIN_FAN_INB, LOW);
+  digitalWrite(PIN_BUZZER, buzzerLevel(false));
+  pinMode(PIN_BUZZER, OUTPUT);
 
-    pinMode(PIN_FAN_INA, OUTPUT);
-    pinMode(PIN_FAN_INB, OUTPUT);
-
-    // 3. 蜂鳴器：依原本 PR #2，HIGH 表示關閉
-    digitalWrite(PIN_BUZZER, HIGH);
-    pinMode(PIN_BUZZER, OUTPUT);
-
-    // 4. 更新軟體狀態
-    pumpRunning = false;
-    fanRunning = false;
+  pumpRunning = false;
+  fanRunning  = false;
 }
 
-// ======================================
-// 水泵控制
-// ======================================
 void pumpOn() {
-    digitalWrite(PIN_PUMP_RELAY, relayOnLevel());
-    pumpRunning = true;
+  digitalWrite(PIN_PUMP, pumpLevel(true));
+  pumpRunning = true;
 }
 
 void pumpOff() {
-    digitalWrite(PIN_PUMP_RELAY, relayOffLevel());
-    pumpRunning = false;
+  digitalWrite(PIN_PUMP, pumpLevel(false));
+  pumpRunning = false;
 }
 
 bool isPumpOn() {
-    return pumpRunning;
+  return pumpRunning;
 }
 
-// ======================================
-// 風扇控制
-// ======================================
 void fanOn() {
-    digitalWrite(PIN_FAN_INA, LOW);
-    digitalWrite(PIN_FAN_INB, HIGH);
-
-    fanRunning = true;
+  digitalWrite(PIN_FAN_INA, LOW);
+  digitalWrite(PIN_FAN_INB, HIGH);
+  fanRunning = true;
 }
 
 void fanOff() {
-    digitalWrite(PIN_FAN_INA, LOW);
-    digitalWrite(PIN_FAN_INB, LOW);
-
-    fanRunning = false;
+  digitalWrite(PIN_FAN_INA, LOW);
+  digitalWrite(PIN_FAN_INB, LOW);
+  fanRunning = false;
 }
 
 bool isFanOn() {
-    return fanRunning;
+  return fanRunning;
 }
 
-// ======================================
-// 蜂鳴器控制
-// ======================================
 void buzzerOn() {
-    digitalWrite(PIN_BUZZER, LOW);
+  digitalWrite(PIN_BUZZER, buzzerLevel(true));
 }
 
 void buzzerOff() {
-    digitalWrite(PIN_BUZZER, HIGH);
+  digitalWrite(PIN_BUZZER, buzzerLevel(false));
 }

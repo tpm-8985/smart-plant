@@ -1,0 +1,6 @@
+2026-12-09 14:50:54  EXP2 fill round 12, water 5000 ms
+2026-12-09 14:52:00  EXP2 fill round 13, water 5000 ms
+2026-12-09 14:53:06  EXP2 fill round 14, water 5000 ms
+2026-12-09 14:54:15  EXP2 fill round 15, water 5000 ms
+2026-12-09 14:55:20  EXP2 fill stopped (max rounds) at 50%, rounds 15
+2026-12-09 14:55:20  EXP2 fan ON start

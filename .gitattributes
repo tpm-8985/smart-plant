@@ -1,2 +1,2 @@
-# Auto detect text files and perform LF normalization
+# 統一換行字元，避免 Windows 與 Mac 組員之間出現整個檔案都被標成修改的情況
 * text=auto

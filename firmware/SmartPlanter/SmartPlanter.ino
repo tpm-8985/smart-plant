@@ -1,226 +1,194 @@
-// SmartPlanter.ino — 主程式　負責人：建瑄
+// SmartPlanter.ino — 智慧澆水盆栽主程式
 //
-// 這個檔案的工作：
-//   依照 docs/main-flow.md 的主迴圈流程圖，依序呼叫各模組的函式。
-//   各功能的細節寫在各自的 .cpp 檔，主程式只負責「什麼時候呼叫誰」。
+// 硬體：Arduino UNO R4 WiFi、FC-28 土壤濕度感測器、紅外線水位感測器、
+//       微型水泵（LR7843 MOSFET 模組）、風扇（馬達驅動模組）、有源蜂鳴器
 //
-// 主程式要保存的資料（變數名稱自訂）：
-//   - 最新的土壤濕度（-1 代表讀值異常）
-//   - 上一次量測的時間，用來判斷是否滿 SAMPLE_INTERVAL_MS
-//
-
+// 主迴圈每一圈依序執行：
+//   1. 安全檢查：確認水位，低水位時停泵並鳴叫
+//   2. 量測：每 SAMPLE_INTERVAL_MS 量一次土壤濕度
+//   3. 控制：狀態機依濕度決定澆水、等待滲透或風乾
+//   4. 顯示：LED 點陣顯示濕度與狀態，Serial 輸出紀錄
+//   5. 通知：依異常狀態排入 Email 通知，並處理 Wi-Fi 與寄信
+// 整個迴圈不使用 delay()，安全檢查每一圈都會執行。
 #include "config.h"
 #include "interfaces.h"
 
-// 模擬感測器資料
-int simMoisture = 50;
-bool simLowWater = false;
+// 模擬模式的假資料（SIMULATE_SENSORS 為 1 時由 Serial 指令設定）
+int simMoisture = SIM_INITIAL_MOISTURE;
+bool simLowWater = SIM_INITIAL_LOW_WATER;
 
-// 最新讀值及量測時間
-int latestMoisture = -1;
-unsigned long lastSampleAt = 0;
+int latestMoisture = -1;          // 最新一次量測的濕度；-1 表示讀值異常
+unsigned long lastSampleAt = 0;   // 上次量測時間
+bool lastLowWater = false;        // 本圈安全檢查的結果
+String serialLine;                // Serial 指令緩衝區
 
-// Serial 指令緩衝區
-String serialLine;
-
-// 函式宣告
 void updateAlerts(bool lowWater, int moisture);
 void printStatus();
 void handleSerialCommands();
-// 模擬模式的假資料，宣告在 interfaces.h，由 handleSerialCommands() 設定
 
-// ------------------------------------------------------------
-// void setup()
-// 功能：開機時執行一次，初始化所有模組。
-// 流程：
-//   1. 啟動 Serial（鮑率自訂，Serial Monitor 要設成一樣）
-//   2. 最先呼叫 actuatorsInit()，確保開機時水泵、風扇都是關的
-//   3. 呼叫 soilInit()、safetyInit()、controlInit()、wifiInit()、mailInit()
-//   4. 先量一次土壤濕度，讓第一圈 loop 就有值可用
-//   5. 模擬模式時，印出可用的 Serial 指令
-// ------------------------------------------------------------
 void setup() {
-  Serial.begin(115200);
+  Serial.begin(SERIAL_BAUD);
+  const unsigned long t0 = millis();
+  while (!Serial && millis() - t0 < SERIAL_STARTUP_WAIT_MS) {}   // 未接電腦時不會一直等待
+
+  // 最先初始化致動器，確保開機時水泵與風扇都是關閉的
   actuatorsInit();
   soilInit();
   safetyInit();
   controlInit();
+  displayInit();
   wifiInit();
   mailInit();
 
   latestMoisture = readSoilMoisture();
   lastSampleAt = millis();
 
-#if SIMULATE_SENSORS
-  Serial.println("Simulation mode: M=20 sets moisture, W=1/0 sets water level");
+  Serial.println("Smart Planter started");
+  Serial.print("Watering mode: ");
+  Serial.print(WATERING_MODE == WateringMode::Adaptive ? "adaptive" : "fixed");
+  Serial.print(", target ");
+  Serial.print(TARGET_MOISTURE);
+  Serial.println("%");
+#if CSV_LOG
+  Serial.println("time_s,raw,moisture,stable,state,pump,fan,low_water");
 #endif
+#if SIMULATE_SENSORS
+  Serial.println("Simulation mode: M=20 set moisture, W=1 / W=0 low water on / off");
+#endif
+  Serial.println("Commands: F=1 / F=0 manual fan on / off (idle only)");
+
   printStatus();
 }
 
-
-
-// ------------------------------------------------------------
-// void loop()
-// 功能：不斷重複執行，每一圈依序做四段（見主迴圈流程圖）。
-// 流程：
-//   0. 模擬模式時，先呼叫 handleSerialCommands() 讀取指令
-//   1. 安全檢查：呼叫 checkWaterSafety()，記下這一圈是否低水位
-//   2. 量測：距上次量測滿 SAMPLE_INTERVAL_MS，就呼叫 readSoilMoisture() 更新最新濕度，
-//            否則沿用上次的值；DEBUG_PRINT 開啟時，量測後呼叫 printStatus()
-//   3. 控制：每一圈都呼叫 controlUpdate(最新濕度)，即使這圈沒有新讀值
-//   4. 通知：呼叫 updateAlerts()，並更新 Wi-Fi 與 Email 服務
-// 規則：整個 loop 不可使用 delay() 長時間等待，否則安全檢查會被耽誤。
-// ------------------------------------------------------------
 void loop() {
-  // 0. 模擬模式：處理 Serial 指令
-#if SIMULATE_SENSORS
   handleSerialCommands();
-#endif
 
   // 1. 安全檢查
   const bool lowWater = checkWaterSafety();
+  lastLowWater = lowWater;
 
-  // 2. 定時讀取土壤濕度
+  // 2. 定時量測
   const unsigned long now = millis();
   bool newSample = false;
-
   if (now - lastSampleAt >= SAMPLE_INTERVAL_MS) {
     lastSampleAt = now;
     latestMoisture = readSoilMoisture();
     newSample = true;
   }
 
-  // 3. 控制狀態機
+  // 3. 控制
   controlUpdate(latestMoisture);
 
-  // 4. 定期輸出目前狀態
+  // 4. 顯示與紀錄
+  displayUpdate(latestMoisture, lowWater);
 #if DEBUG_PRINT
-  if (newSample) printStatus();
+  if (newSample) {
+    printStatus();
+  }
 #endif
 
-  // 5. 異常通知與連線維護
+  // 5. 通知
   updateAlerts(lowWater, latestMoisture);
-  wifiUpdate();
-  mailUpdate();
+
+  // 建立 Wi-Fi 或 SSL 連線可能卡住數秒，只在水泵關閉時執行，確保不會延誤關泵
+  if (!isPumpOn()) {
+    wifiUpdate();
+    mailUpdate();
+  }
 }
 
-
-// ------------------------------------------------------------
-// void updateAlerts(bool lowWater, int moisture)
-// 功能：主迴圈第 ④ 段，決定要發出或解除哪些通知。
-// 流程：
-//   1. 低水位：是 → sendAlert(ALERT_LOW_WATER)；否 → clearAlert(ALERT_LOW_WATER)
-//   2. 感測器異常（moisture 為 -1）：是 → sendAlert(ALERT_SENSOR_FAULT)；否 → clearAlert
-//   3. 過濕（moisture 大於 MOISTURE_WET）：是 → sendAlert(ALERT_TOO_WET)；否 → clearAlert
-//      讀值異常時無法判斷是否過濕，這一項先不處理
-// 備註：「只寄一次」由通知模組負責，這裡每一圈都可以呼叫。
-// ------------------------------------------------------------
+// 依目前狀態排入或解除 Email 通知；同一異常只寄一次，由 mail_service 負責
 void updateAlerts(bool lowWater, int moisture) {
-  // TODO(建瑄)
-  // 水箱低水位
-    if (lowWater) {
-        sendAlert(ALERT_LOW_WATER);
-    } else {
-        clearAlert(ALERT_LOW_WATER);
-    }
+  if (lowWater) sendAlert(ALERT_LOW_WATER);
+  else clearAlert(ALERT_LOW_WATER);
 
-    // 土壤感測器故障
-    if (moisture < 0 || moisture > 100) {
-        sendAlert(ALERT_SENSOR_FAULT);
-    } else {
-        clearAlert(ALERT_SENSOR_FAULT);
-    }
+  const bool sensorFault = moisture < 0 || moisture > 100;
+  if (sensorFault) sendAlert(ALERT_SENSOR_FAULT);
+  else clearAlert(ALERT_SENSOR_FAULT);
 
-    // 土壤過濕
-    // 感測器故障時無法可靠判定
-    if (moisture >= 0 && moisture <= 100) {
-        if (moisture > MOISTURE_WET) {
-            sendAlert(ALERT_TOO_WET);
-        } else {
-            clearAlert(ALERT_TOO_WET);
-        }
-    }
+  // 過濕：濕度高於門檻且讀值平穩才通知；剛澆完水的暫時衝高不算
+  if (!sensorFault) {
+    if (moisture > MOISTURE_WET && isMoistureStable()) sendAlert(ALERT_TOO_WET);
+    else if (moisture <= MOISTURE_WET) clearAlert(ALERT_TOO_WET);
+  }
 }
 
-
-// ------------------------------------------------------------
-// void printStatus()
-// 功能：在 Serial Monitor 印出一行系統狀態，方便除錯與記錄數據。
-// 內容建議：土壤濕度、是否低水位、水泵與風扇開關、控制狀態機目前的狀態
-//          （狀態名稱用 controlStateName() 取得）
-// ------------------------------------------------------------
+// 輸出一筆系統狀態。CSV 欄位：
+//   開機後秒數, 原始值, 濕度, 是否平穩, 狀態, 水泵, 風扇, 低水位
+// 濕度為 -1 表示讀值異常
 void printStatus() {
+#if CSV_LOG
+  Serial.print(millis() / 1000.0, 1);       Serial.print(',');
+  Serial.print(soilLastRaw());               Serial.print(',');
+  Serial.print(latestMoisture);              Serial.print(',');
+  Serial.print(isMoistureStable() ? 1 : 0);  Serial.print(',');
+  Serial.print(controlStateName());          Serial.print(',');
+  Serial.print(isPumpOn() ? 1 : 0);          Serial.print(',');
+  Serial.print(isFanOn() ? 1 : 0);           Serial.print(',');
+  Serial.println(lastLowWater ? 1 : 0);
+#else
   Serial.print("Moisture: ");
-  if (latestMoisture < 0 || latestMoisture > 100) Serial.print("SENSOR_FAULT");
-  else { Serial.print(latestMoisture); Serial.print('%'); }
-  Serial.print(" | Low Water: ");
-  Serial.print(isLowWater());
+  if (latestMoisture < 0) {
+    Serial.print("SENSOR_FAULT");
+  } else {
+    Serial.print(latestMoisture);
+    Serial.print('%');
+  }
+  Serial.print(isMoistureStable() ? " stable" : " changing");
+  Serial.print(" | Low water: ");
+  Serial.print(lastLowWater ? "YES" : "no");
   Serial.print(" | Pump: ");
-  Serial.print(isPumpOn());
+  Serial.print(isPumpOn() ? "ON" : "off");
   Serial.print(" | Fan: ");
-  Serial.print(isFanOn());
+  Serial.print(isFanOn() ? "ON" : "off");
   Serial.print(" | State: ");
-  Serial.println(controlStateName());
-
+  Serial.print(controlStateName());
+  Serial.print(" | Round: ");
+  Serial.println(controlWateringRound());
+#endif
 }
 
-
-// ------------------------------------------------------------
-// void handleSerialCommands()
-// 功能：模擬模式下，讀取 Serial Monitor 輸入的指令，設定 simMoisture 與 simLowWater，
-//      讓還沒有硬體的組員也能測試整個流程。
-// 流程：
-//   1. 讀取目前已收到的字元，收到換行代表一行指令結束
-//   2. 解析指令，例如設定濕度、設定是否低水位（指令格式自訂，寫進 README）
-//   3. 印出收到的指令，方便確認
-// 規則：只讀取已經收到的字元，不可停下來等待輸入。
-// ------------------------------------------------------------
+// 讀取 Serial 指令（一行一個指令，只處理已收到的字元，不會等待輸入）
+//   M=數字  設定模擬濕度（僅模擬模式）
+//   W=1/0   設定模擬低水位（僅模擬模式）
+//   F=1/0   待機時手動開關風扇
 void handleSerialCommands() {
-  // TODO(建瑄)
   while (Serial.available() > 0) {
+    const char c = Serial.read();
 
-        char c = Serial.read();
-
-        if (c == '\n' || c == '\r') {
-
-            if (serialLine.length() == 0) {
-                continue;
-            }
-
-            serialLine.trim();
-
-            if (serialLine.startsWith("M=")) {
-                int value =
-                    serialLine.substring(2).toInt();
-
-                if (value >= -1 && value <= 100) {
-                    simMoisture = value;
-                    Serial.print("Set moisture: ");
-                    Serial.println(simMoisture);
-                } else {
-                    Serial.println("Invalid moisture");
-                }
-            }
-
-            else if (serialLine == "W=1") {
-                simLowWater = true;
-                Serial.println("Low water simulated");
-            }
-
-            else if (serialLine == "W=0") {
-                simLowWater = false;
-                Serial.println("Water level normal");
-            }
-
-            else {
-                Serial.println("Unknown command");
-            }
-
-            serialLine = "";
-        }
-
-        else if (serialLine.length() < 40) {
-            serialLine += c;
-        }
+    if (c != '\n' && c != '\r') {
+      if (serialLine.length() < SERIAL_COMMAND_MAX_LENGTH) serialLine += c;
+      continue;
     }
+    if (serialLine.length() == 0) continue;
+
+    serialLine.trim();
+    if (serialLine.startsWith("M=")) {
+      const String num = serialLine.substring(2);
+      const int value = num.toInt();
+      const bool isNumber = num.length() > 0 && (isDigit(num[0]) || num == "-1");
+      if (isNumber && value >= -1 && value <= 100) {
+        simMoisture = value;
+        Serial.print("Set moisture: ");
+        Serial.println(simMoisture);
+      } else {
+        Serial.println("Invalid moisture");
+      }
+    } else if (serialLine == "W=1") {
+      simLowWater = true;
+      Serial.println("Low water simulated");
+    } else if (serialLine == "W=0") {
+      simLowWater = false;
+      Serial.println("Water level normal");
+    } else if (serialLine == "F=1") {
+      controlSetManualFan(true);
+      Serial.println("Manual fan ON");
+    } else if (serialLine == "F=0") {
+      controlSetManualFan(false);
+      Serial.println("Manual fan OFF");
+    } else {
+      Serial.println("Unknown command");
+    }
+    serialLine = "";
+  }
 }
