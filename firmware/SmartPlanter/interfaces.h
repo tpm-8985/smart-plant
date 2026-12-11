@@ -1,47 +1,55 @@
-// interfaces.h — 全組共用的函式介面　負責人：建瑄
+// interfaces.h — 各模組對外提供的函式
 //
-// 這裡列出每個模組對外提供的函式。名稱、參數與回傳值是全組的約定，
-// 大家都照這些名稱呼叫，各自的實作寫在自己的 .cpp 檔。
-// 每個函式的詳細規格（要做什麼、流程、注意事項）寫在對應 .cpp 檔的函式上方。
-//
-// 要修改這個檔案，請先在週三會議討論，因為改了這裡，其他人的程式也要跟著改。
+// 系統分為以下模組，每個模組的實作在對應的 .cpp 檔：
+//   soil_sensor  土壤濕度量測、連續確認與平穩判斷
+//   actuators    水泵、風扇、蜂鳴器
+//   safety       水位偵測與低水位保護
+//   control      控制狀態機（自適應澆水、等待滲透、風乾）
+//   display      LED 點陣顯示濕度與系統狀態
+//   wifi_service / mail_service  Wi-Fi 連線與 Email 通知
 #pragma once
 #include <Arduino.h>
 
-// ---------- 土壤感測（淯瑋）soil_sensor.cpp ----------
-void soilInit();             // 開機初始化
-int  readSoilRaw();          // 讀取原始類比值（校正時使用）
-int  readSoilMoisture();     // 回傳土壤濕度 0–100 (%)；讀值異常時回傳 -1
+// ---------- 土壤濕度感測 soil_sensor.cpp ----------
+void soilInit();                         // 初始化感測器腳位
+int  readSoilRaw();                      // 讀取原始類比值（多次平均）；讀值異常回傳 -1
+int  readSoilMoisture();                 // 量測一次並回傳濕度 0–100 (%)；讀值異常回傳 -1
+int  soilLastRaw();                      // 最近一次量測的原始值
+bool soilRecentAllBelow(int threshold);  // 最近 CONFIRM_SAMPLES 次讀值是否每一次都低於 threshold
+bool isMoistureStable();                 // 最近 STABLE_WINDOW 次的讀值是否平穩
 
-// ---------- 致動器（玟君）actuators.cpp ----------
-void actuatorsInit();        // 開機初始化，所有致動器設為關閉
-void pumpOn();               // 開水泵
-void pumpOff();              // 關水泵
-bool isPumpOn();             // 水泵目前是否開著
-void fanOn();                // 開風扇
-void fanOff();               // 關風扇
-bool isFanOn();              // 風扇目前是否開著
-void buzzerOn();             // 蜂鳴器響
-void buzzerOff();            // 蜂鳴器停
+// ---------- 致動器 actuators.cpp ----------
+void actuatorsInit();          // 初始化，所有致動器設為關閉
+void pumpOn();
+void pumpOff();
+bool isPumpOn();
+void fanOn();
+void fanOff();
+bool isFanOn();
+void buzzerOn();
+void buzzerOff();
 
-// ---------- 水位與安全（娟華）safety.cpp ----------
-void safetyInit();           // 開機初始化
-bool isLowWater();           // 水箱是否低於安全水位
-bool checkWaterSafety();     // 每圈最先呼叫：低水位時停泵並提醒，回傳是否低水位
-bool isPumpAllowed();        // 目前是否允許開水泵
+// ---------- 水位與安全 safety.cpp ----------
+void safetyInit();
+bool isLowWater();             // 感測器目前是否偵測到低水位（尚未確認）
+bool checkWaterSafety();       // 每圈最先呼叫：確認水位、低水位時停泵並鳴叫；回傳是否低水位
+bool isPumpAllowed();          // 目前是否允許開啟水泵
 
-// ---------- 控制狀態機（明杰）control.cpp ----------
-void controlInit();               // 開機初始化
-void controlUpdate(int moisture); // 每圈呼叫一次，狀態機走一步
-const char* controlStateName();   // 目前狀態的名稱（除錯用）
+// ---------- 控制狀態機 control.cpp ----------
+void controlInit();
+void controlUpdate(int moisture);    // 每圈呼叫一次；moisture 為最新的單次濕度，用於故障判斷
+const char* controlStateName();      // 目前狀態名稱
+int  controlWateringRound();         // 目前補水進行到第幾輪；0 表示未在補水
+void controlSetManualFan(bool on);   // Serial 指令 F=1 / F=0：待機時手動開關風扇
 
-// ---------- 通知（承儒）notify.cpp ----------
-// ---------- Wi-Fi 與 Email（承儒）----------
-// AlertType、sendAlert、clearAlert 由 mail_service.h 統一宣告。
+// ---------- LED 點陣顯示 display.cpp ----------
+void displayInit();
+void displayUpdate(int moisture, bool lowWater);   // 每圈呼叫；畫面有變化時才重新繪製
+
+// ---------- Wi-Fi 與 Email ----------
 #include "wifi_service.h"
 #include "mail_service.h"
 
-// ---------- 模擬模式的假資料（建瑄）SmartPlanter.ino ----------
-// 沒有接感測器時，感測模組改回傳這兩個值，由主程式透過 Serial 指令設定
-extern int  simMoisture;     // 假的土壤濕度 (%)
-extern bool simLowWater;     // 假的水箱低水位狀態
+// ---------- 模擬模式的假資料 SmartPlanter.ino ----------
+extern int  simMoisture;
+extern bool simLowWater;

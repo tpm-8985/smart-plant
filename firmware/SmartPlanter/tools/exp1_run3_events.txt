@@ -1,0 +1,29 @@
+2026-12-02 20:00:19  Refill round 2, water 3000 ms
+2026-12-02 20:00:52  Refill round 3, water 3000 ms
+2026-12-02 20:02:49  Mail ready; no startup email.
+2026-12-02 20:02:49  Smart Planter started
+2026-12-02 20:02:49  F=1 / F=0  Fan on / off for experiment (idle state only)
+2026-12-02 20:02:49  Connecting to WiFi...
+2026-12-02 20:02:49  WiFi connected. IP: 172.20.10.2
+2026-12-02 20:04:21  Mail ready; no startup email.
+2026-12-02 20:04:29  Smart Planter started
+2026-12-02 20:04:29  F=1 / F=0  Fan on / off for experiment (idle state only)
+2026-12-02 20:04:36  Connecting to WiFi...
+2026-12-02 20:04:36  WiFi connected. IP: 172.20.10.2
+2026-12-02 20:05:01  Mail ready; no startup email.
+2026-12-02 20:05:08  Smart Planter started
+2026-12-02 20:05:08  F=1 / F=0  Fan on / off for experiment (idle state only)
+2026-12-02 20:05:12  Connecting to WiFi...
+2026-12-02 20:05:12  WiFi connected. IP: 172.20.10.2
+2026-12-02 20:06:05  Mail ready; no startup email.
+2026-12-02 20:06:13  Smart Planter started
+2026-12-02 20:06:13  F=1 / F=0  Fan on / off for experiment (idle state only)
+2026-12-02 20:06:20  Connecting to WiFi...
+2026-12-02 20:06:27  WiFi connected. IP: 172.20.10.2
+2026-12-02 20:07:32  Mail ready; no startup email.
+2026-12-02 20:07:32  Smart Planter started
+2026-12-02 20:07:32  F=1 / F=0  Fan on / off for experiment (idle state only)
+2026-12-02 20:07:32  Connecting to WiFi...
+2026-12-02 20:07:32  Unknown command
+2026-12-02 20:07:32  WiFi connected. IP: 0.0.0.0
+2026-12-02 20:08:23  SMTP accepted alert (delivery not guaranteed).

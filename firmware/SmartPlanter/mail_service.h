@@ -1,8 +1,10 @@
+// mail_service.h — Email 異常通知
 #pragma once
-// 【固定介面】不得與舊 interfaces.h 的同名 enum 重複宣告。
+
 enum AlertType { ALERT_LOW_WATER, ALERT_TOO_WET, ALERT_SENSOR_FAULT, ALERT_COUNT };
-void mailInit();                 // setup：初始化，不自動寄信
-void sendAlert(AlertType type);  // 只排隊；同一異常成功送出後不重複寄
-void clearAlert(AlertType type); // 恢復：取消待寄／進行中通知並允許下次寄送
-void mailUpdate();               // loop：逐步處理 SMTP，一次最多一封進行中
-bool mailIsBusy();               // 是否正在進行 SMTP 傳輸
+
+void mailInit();                  // 開機時呼叫一次（不會寄出開機通知）
+void sendAlert(AlertType type);   // 將通知排入佇列；同一異常寄出成功後，恢復前不會重複寄送
+void clearAlert(AlertType type);  // 異常已恢復：取消尚未寄出的通知，並允許下次再寄
+void mailUpdate();                // 每圈呼叫；逐步完成 SMTP 寄信流程，一次只處理一封
+bool mailIsBusy();                // 是否正在寄信
