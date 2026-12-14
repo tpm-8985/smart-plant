@@ -16,9 +16,8 @@
 // 澆水模式
 //   Adaptive：自適應澆水，依「目標濕度與目前濕度的差距」計算每輪澆水時間（預設）
 //   Fixed   ：固定澆水，每輪都澆 FIXED_WATER_MS（對照實驗用）
-// 兩種模式的判斷流程相同：連續 CONFIRM_SAMPLES 次讀值都低於 MOISTURE_DRY 時開始補水，
-// 每輪澆完等待滲透後再判斷，仍連續低於 TARGET_MOISTURE 就再澆一輪，
-// 直到不再連續低於目標為止；差別只在每輪澆多久。
+// 兩種模式的判斷流程相同：濕度持續低於 MOISTURE_DRY 滿 PUMP_ON_DELAY_MS 才澆一輪，
+// 每輪澆完等待滲透 SOAK_WAIT_MS 後再判斷，仍持續低於門檻就再澆一輪；差別只在每輪澆多久。
 // ============================================================
 enum class WateringMode { Adaptive, Fixed };
 constexpr WateringMode WATERING_MODE = WateringMode::Adaptive;
@@ -27,27 +26,22 @@ constexpr unsigned long FIXED_WATER_MS = 3000UL;   // 固定澆水模式每輪�
 
 // ============================================================
 // 補水門檻與自適應澆水參數
-// 使用兩個門檻形成遲滯：濕度降到 MOISTURE_DRY 以下才開始補水，一次補到 TARGET_MOISTURE。
-// 兩者之間的緩衝可減少水泵開關次數，也避免讀值雜訊使系統在門檻附近反覆啟動。
+// 只用一個數字：濕度低於 MOISTURE_DRY 就補水，補水目標也是 MOISTURE_DRY。
+// 「持續低於門檻滿 PUMP_ON_DELAY_MS 才澆」與「澆完等 SOAK_WAIT_MS」可避免在門檻附近反覆啟動。
 // ============================================================
-constexpr int MOISTURE_DRY    = 30;                // 開始補水的門檻 (%)
-constexpr int TARGET_MOISTURE = 55;                // 補水的目標濕度 (%)
+constexpr int MOISTURE_DRY    = 50;             // 開始補水的門檻，也是補水目標 (%)
+constexpr int TARGET_MOISTURE = MOISTURE_DRY;   // 目標與門檻相同，不另外設定
 
-// 每輪澆水時間 = ADAPTIVE_MS_PER_PERCENT ×（目標濕度 − 平均濕度），並限制在最短與最長之間。
-// 係數依實測吸水速度決定：濕度 12–30% 時每澆 1 秒約上升 1.5%，
-// 為避免讀值延遲上升造成過量，每輪只補缺水量的約六成。
-constexpr unsigned long ADAPTIVE_MS_PER_PERCENT = 400UL;
-constexpr unsigned long ADAPTIVE_MIN_WATER_MS   = 2000UL;   // 水管需先充滿水，太短幾乎不會出水
-constexpr unsigned long ADAPTIVE_MAX_WATER_MS   = 10000UL;
+// 每輪澆水時間（自適應）= MIN +（MAX − MIN）×（目標 − 目前濕度）÷ 目標
+// 越乾澆越久，濕度 0% 時澆滿 MAX。
+constexpr unsigned long ADAPTIVE_MIN_WATER_MS = 1000UL;
+constexpr unsigned long ADAPTIVE_MAX_WATER_MS = 5000UL;
 
-// 土壤非常乾時吸水很慢，一次澆太多會從表面流走，改用短脈衝先讓表層濕潤
-constexpr int           VERY_DRY_MOISTURE = 12;             // (%)
-constexpr unsigned long VERY_DRY_PULSE_MS = 3000UL;
+// 持續確認時間：濕度要「持續」低於 MOISTURE_DRY 這麼久才澆水（中途回到門檻以上就重新計時）
+constexpr unsigned long PUMP_ON_DELAY_MS = 60000UL;   // 1 分鐘
 
-// 澆水後等待水分滲透到感測器：至少等 SOAK_MIN_WAIT_MS，讀值平穩後結束；
-// 讀值一直不平穩時，最多等 SOAK_MAX_WAIT_MS。實測水分約需 1 分鐘才會到達感測器。
-constexpr unsigned long SOAK_MIN_WAIT_MS = 60000UL;
-constexpr unsigned long SOAK_MAX_WAIT_MS = 90000UL;
+// 澆水後等待水分滲透到感測器的時間，與持續確認時間相同
+constexpr unsigned long SOAK_WAIT_MS = PUMP_ON_DELAY_MS;
 
 // 安全上限：連續澆滿 MAX_WATERING_ROUNDS 輪仍未達目標（例如感測器沒有插在土裡），
 // 就暫停自動澆水 WATERING_RETRY_MS 後再嘗試，避免一直抽水。
@@ -56,11 +50,11 @@ constexpr unsigned long WATERING_RETRY_MS   = 1800000UL;   // 30 分鐘
 
 // ============================================================
 // 過濕與風扇
-// 實測飽和土壤的讀值約 68%，因此過濕門檻設在 65%。
-// 濕度高於 MOISTURE_WET 且讀值平穩時開啟風扇，降到 MOISTURE_WET − DRYING_HYSTERESIS 以下才關閉。
+// 濕度持續高於 MOISTURE_WET 滿 FAN_ON_DELAY_MS 才開風扇，降到 MOISTURE_WET（含）以下就關閉。
+// 開啟前的持續確認可避免濕度在門檻附近跳動時風扇反覆開關。
 // ============================================================
-constexpr int MOISTURE_WET      = 65;   // (%)
-constexpr int DRYING_HYSTERESIS = 5;    // (%)
+constexpr int           MOISTURE_WET    = 75;        // (%)；通知模組也用這個值判斷「過濕」
+constexpr unsigned long FAN_ON_DELAY_MS = 60000UL;   // 1 分鐘
 
 // ============================================================
 // 腳位
@@ -82,14 +76,14 @@ constexpr bool PUMP_ACTIVE_LOW        = false;   // LR7843 為高電位觸發；
 constexpr uint8_t SOIL_ADC_BITS    = 10;                          // 類比讀值範圍 0–1023
 constexpr long    SOIL_ADC_MAX     = (1L << SOIL_ADC_BITS) - 1;
 constexpr uint8_t SOIL_RAW_SAMPLES = 8;                           // 每次量測連續讀取並平均的次數
-constexpr int     SOIL_RAW_DRY     = 450;                         // 乾燥端點的原始讀值（0%）
-constexpr int     SOIL_RAW_WET     = 250;                         // 濕潤端點的原始讀值（100%）
+constexpr int     SOIL_RAW_DRY     = 487;                         // 乾燥端點的原始讀值（0%）
+constexpr int     SOIL_RAW_WET     = 300;                         // 濕潤端點的原始讀值（100%）
+// 註：data/experiment_data.md 的實驗一、二是用舊校正值 450 / 250 換算的
 
 constexpr unsigned long SAMPLE_INTERVAL_MS = 1000UL;   // 每 1 秒量測一次
 
-// 連續確認：最近 CONFIRM_SAMPLES 次讀值「每一次」都低於目標才判定需要澆水。
-// 讀值偶爾會突然跳高，用逐筆確認而不取平均，跳高的讀值不會被平均進去而影響判斷；
-// 只要其中有一次不低於目標，就不澆水。
+// 連續確認：soilRecentAllBelow() 檢查最近 CONFIRM_SAMPLES 次讀值是否「每一次」都低於門檻。
+// 目前控制邏輯改用 PUMP_ON_DELAY_MS 計時，這個函式保留供實驗分析使用。
 constexpr uint8_t CONFIRM_SAMPLES = 10;                // 即最近 10 秒
 
 // 讀值是否平穩：最近 STABLE_WINDOW 次量測的最高與最低值相差不超過 STABLE_MAX_RANGE
@@ -110,6 +104,7 @@ constexpr unsigned long SERIAL_BAUD               = 115200UL;
 constexpr unsigned long SERIAL_STARTUP_WAIT_MS    = 2000UL;   // 開機時最多等待電腦連線的時間
 constexpr unsigned int  SERIAL_COMMAND_MAX_LENGTH = 40;
 constexpr int           SIM_INITIAL_MOISTURE      = 50;
+constexpr unsigned long MANUAL_PUMP_MAX_MS        = 10000UL;   // 手動開水泵最多幾毫秒，時間到自動關閉
 constexpr bool          SIM_INITIAL_LOW_WATER     = false;
 
 // ============================================================
@@ -124,6 +119,11 @@ constexpr unsigned long SMTP_RESPONSE_MS               = 8000UL;    // 等待郵
 constexpr int           SMTP_RESPONSE_BYTES_PER_UPDATE = 128;
 constexpr unsigned int  SMTP_RESPONSE_MAX_LINE_LENGTH  = 512;
 
+// ThingSpeak：全組共用 channel 的 Write API Key（免費帳號，經組員同意公開在 repo）。
+// 想上傳到自己的 channel 時，在 secrets.h 定義 THINGSPEAK_WRITE_API_KEY 即可覆蓋；設成 "" 則不上傳。
+// 注意：同時有兩塊板子上傳到同一個 channel 時，數據會混在一起，也可能超過每 15 秒一筆的限制。
+constexpr const char*   DEFAULT_THINGSPEAK_WRITE_API_KEY = "7LYB82ENGBZ6DH5Q";
+
 // ============================================================
 // 編譯時檢查參數是否合理
 // ============================================================
@@ -133,6 +133,5 @@ static_assert(CONFIRM_SAMPLES > 0 && CONFIRM_SAMPLES <= STABLE_WINDOW,
               "CONFIRM_SAMPLES must be between 1 and STABLE_WINDOW");
 static_assert(ADAPTIVE_MIN_WATER_MS <= ADAPTIVE_MAX_WATER_MS, "Invalid adaptive watering range");
 static_assert(FIXED_WATER_MS > 0, "FIXED_WATER_MS must be positive");
-static_assert(SOAK_MIN_WAIT_MS <= SOAK_MAX_WAIT_MS, "SOAK_MIN_WAIT_MS must not exceed SOAK_MAX_WAIT_MS");
-static_assert(0 < MOISTURE_DRY && MOISTURE_DRY < TARGET_MOISTURE && TARGET_MOISTURE < MOISTURE_WET,
-              "Thresholds must satisfy 0 < MOISTURE_DRY < TARGET_MOISTURE < MOISTURE_WET");
+static_assert(0 < MOISTURE_DRY && MOISTURE_DRY <= TARGET_MOISTURE && TARGET_MOISTURE < MOISTURE_WET,
+              "Thresholds must satisfy 0 < MOISTURE_DRY <= TARGET_MOISTURE < MOISTURE_WET");

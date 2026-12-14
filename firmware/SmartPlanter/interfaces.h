@@ -19,7 +19,12 @@ bool soilRecentAllBelow(int threshold);  // 最近 CONFIRM_SAMPLES 次讀值是�
 bool isMoistureStable();                 // 最近 STABLE_WINDOW 次的讀值是否平穩
 
 // ---------- 致動器 actuators.cpp ----------
-void actuatorsInit();          // 初始化，所有致動器設為關閉
+// pumpOn() 等函式是自動邏輯的「要求」；手動模式不是 Auto 時，實際輸出依手動設定。
+// isPumpOn() 等函式回傳實際輸出。
+enum class ManualMode : uint8_t { Auto, On, Off };
+
+void actuatorsInit();          // 初始化，所有致動器設為關閉、自動模式
+void actuatorsUpdate();        // 每圈呼叫：手動水泵逾時、依水位重新套用水泵輸出
 void pumpOn();
 void pumpOff();
 bool isPumpOn();
@@ -28,6 +33,13 @@ void fanOff();
 bool isFanOn();
 void buzzerOn();
 void buzzerOff();
+bool isBuzzerOn();
+void setPumpManual(ManualMode mode);     // Serial 指令 P=1 / P=0 / P=A
+void setFanManual(ManualMode mode);      // Serial 指令 F=1 / F=0 / F=A
+void setBuzzerManual(ManualMode mode);   // Serial 指令 B=1 / B=0 / B=A
+ManualMode pumpManual();
+ManualMode fanManual();
+ManualMode buzzerManual();
 
 // ---------- 水位與安全 safety.cpp ----------
 void safetyInit();
@@ -40,7 +52,6 @@ void controlInit();
 void controlUpdate(int moisture);    // 每圈呼叫一次；moisture 為最新的單次濕度，用於故障判斷
 const char* controlStateName();      // 目前狀態名稱
 int  controlWateringRound();         // 目前補水進行到第幾輪；0 表示未在補水
-void controlSetManualFan(bool on);   // Serial 指令 F=1 / F=0：待機時手動開關風扇
 
 // ---------- LED 點陣顯示 display.cpp ----------
 void displayInit();

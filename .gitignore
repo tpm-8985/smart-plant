@@ -1,11 +1,15 @@
 # 機密資料與個人設定：絕對不要上傳
-secrets.h
+**/secrets.h
 
 # 編譯產物
 build/
 *.bin
 *.hex
 *.elf
+
+# Python 快取
+__pycache__/
+*.pyc
 
 # 編輯器
 .vscode/
@@ -15,6 +19,3 @@ build/
 .DS_Store
 Thumbs.db
 desktop.ini
-.DS_Store
-**/secrets.h
-secrets.h

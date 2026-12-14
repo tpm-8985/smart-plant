@@ -9,9 +9,11 @@
 //   3. 控制：狀態機依濕度決定澆水、等待滲透或風乾
 //   4. 顯示：LED 點陣顯示濕度與狀態，Serial 輸出紀錄
 //   5. 通知：依異常狀態排入 Email 通知，並處理 Wi-Fi 與寄信
+//   6. 上傳：每 30 秒把狀態上傳到 ThingSpeak（thingspeak_service）
 // 整個迴圈不使用 delay()，安全檢查每一圈都會執行。
 #include "config.h"
 #include "interfaces.h"
+#include "thingspeak_service.h"
 
 // 模擬模式的假資料（SIMULATE_SENSORS 為 1 時由 Serial 指令設定）
 int simMoisture = SIM_INITIAL_MOISTURE;
@@ -25,6 +27,8 @@ String serialLine;                // Serial 指令緩衝區
 void updateAlerts(bool lowWater, int moisture);
 void printStatus();
 void handleSerialCommands();
+bool handleManualCommand(const String& cmd);
+static void printManualFlags();
 
 void setup() {
   Serial.begin(SERIAL_BAUD);
@@ -39,6 +43,7 @@ void setup() {
   displayInit();
   wifiInit();
   mailInit();
+  thingspeakInit();
 
   latestMoisture = readSoilMoisture();
   lastSampleAt = millis();
@@ -50,12 +55,12 @@ void setup() {
   Serial.print(TARGET_MOISTURE);
   Serial.println("%");
 #if CSV_LOG
-  Serial.println("time_s,raw,moisture,stable,state,pump,fan,low_water");
+  Serial.println("time_s,raw,moisture,stable,state,pump,fan,low_water,wifi,manual");
 #endif
 #if SIMULATE_SENSORS
   Serial.println("Simulation mode: M=20 set moisture, W=1 / W=0 low water on / off");
 #endif
-  Serial.println("Commands: F=1 / F=0 manual fan on / off (idle only)");
+  Serial.println("Manual: P=1/0/A pump, F=1/0/A fan, B=1/0/A buzzer (on/off/auto), A = all auto");
 
   printStatus();
 }
@@ -78,6 +83,7 @@ void loop() {
 
   // 3. 控制
   controlUpdate(latestMoisture);
+  actuatorsUpdate();   // 手動控制逾時、依水位套用水泵輸出
 
   // 4. 顯示與紀錄
   displayUpdate(latestMoisture, lowWater);
@@ -95,6 +101,9 @@ void loop() {
     wifiUpdate();
     mailUpdate();
   }
+
+  // ThingSpeak 每圈都要呼叫才能累計水泵、風扇秒數；上傳本身只在水泵關閉時進行
+  thingspeakUpdate(latestMoisture);
 }
 
 // 依目前狀態排入或解除 Email 通知；同一異常只寄一次，由 mail_service 負責
@@ -114,7 +123,7 @@ void updateAlerts(bool lowWater, int moisture) {
 }
 
 // 輸出一筆系統狀態。CSV 欄位：
-//   開機後秒數, 原始值, 濕度, 是否平穩, 狀態, 水泵, 風扇, 低水位
+//   開機後秒數, 原始值, 濕度, 是否平穩, 狀態, 水泵, 風扇, 低水位, Wi-Fi, 手動設定（例如 F0；無則 -）
 // 濕度為 -1 表示讀值異常
 void printStatus() {
 #if CSV_LOG
@@ -125,7 +134,10 @@ void printStatus() {
   Serial.print(controlStateName());          Serial.print(',');
   Serial.print(isPumpOn() ? 1 : 0);          Serial.print(',');
   Serial.print(isFanOn() ? 1 : 0);           Serial.print(',');
-  Serial.println(lastLowWater ? 1 : 0);
+  Serial.print(lastLowWater ? 1 : 0);        Serial.print(',');
+  Serial.print(wifiIsConnected() ? 1 : 0);   Serial.print(',');
+  printManualFlags();
+  Serial.println();
 #else
   Serial.print("Moisture: ");
   if (latestMoisture < 0) {
@@ -134,6 +146,8 @@ void printStatus() {
     Serial.print(latestMoisture);
     Serial.print('%');
   }
+  Serial.print(" | Raw: ");
+  Serial.print(soilLastRaw());
   Serial.print(isMoistureStable() ? " stable" : " changing");
   Serial.print(" | Low water: ");
   Serial.print(lastLowWater ? "YES" : "no");
@@ -141,17 +155,73 @@ void printStatus() {
   Serial.print(isPumpOn() ? "ON" : "off");
   Serial.print(" | Fan: ");
   Serial.print(isFanOn() ? "ON" : "off");
+  Serial.print(" | WiFi: ");
+  Serial.print(wifiIsConnected() ? "ON" : "OFF");
   Serial.print(" | State: ");
   Serial.print(controlStateName());
   Serial.print(" | Round: ");
-  Serial.println(controlWateringRound());
+  Serial.print(controlWateringRound());
+  Serial.print(" | Manual: ");
+  printManualFlags();
+  Serial.println();
 #endif
 }
 
+// 手動控制指令：P / F / B 後接 =1（開）、=0（關）、=A（回到自動），任何狀態下都有效
+// 回傳是否為手動控制指令
+bool handleManualCommand(const String& cmd) {
+  if (cmd.length() != 3 || cmd[1] != '=') return false;
+
+  ManualMode mode;
+  const char v = toupper(cmd[2]);
+  if (v == '1')      mode = ManualMode::On;
+  else if (v == '0') mode = ManualMode::Off;
+  else if (v == 'A') mode = ManualMode::Auto;
+  else return false;
+
+  const char* name;
+  switch (toupper(cmd[0])) {
+    case 'P': setPumpManual(mode);   name = "pump";   break;
+    case 'F': setFanManual(mode);    name = "fan";    break;
+    case 'B': setBuzzerManual(mode); name = "buzzer"; break;
+    default: return false;
+  }
+
+  Serial.print("Manual: ");
+  Serial.print(name);
+  Serial.println(mode == ManualMode::On ? " ON" : mode == ManualMode::Off ? " OFF" : " auto");
+  if (toupper(cmd[0]) == 'P' && mode == ManualMode::On) {
+    if (!isPumpAllowed()) Serial.println("  (blocked: low water)");
+    else {
+      Serial.print("  (auto off after ");
+      Serial.print(MANUAL_PUMP_MAX_MS / 1000);
+      Serial.println(" s)");
+    }
+  }
+  return true;
+}
+
+// 狀態輸出用：目前有手動設定的致動器，例如「F0」代表風扇手動關；都在自動時為「-」
+static void printManualFlags() {
+  bool any = false;
+  const ManualMode modes[3] = {pumpManual(), fanManual(), buzzerManual()};
+  const char names[3] = {'P', 'F', 'B'};
+  for (int i = 0; i < 3; ++i) {
+    if (modes[i] == ManualMode::Auto) continue;
+    Serial.print(names[i]);
+    Serial.print(modes[i] == ManualMode::On ? '1' : '0');
+    any = true;
+  }
+  if (!any) Serial.print('-');
+}
+
 // 讀取 Serial 指令（一行一個指令，只處理已收到的字元，不會等待輸入）
-//   M=數字  設定模擬濕度（僅模擬模式）
-//   W=1/0   設定模擬低水位（僅模擬模式）
-//   F=1/0   待機時手動開關風扇
+//   M=數字    設定模擬濕度（僅模擬模式）
+//   W=1/0     設定模擬低水位（僅模擬模式）
+//   P=1/0/A   手動開 / 關 / 自動：水泵（手動開最多 MANUAL_PUMP_MAX_MS，低水位時無法開）
+//   F=1/0/A   手動開 / 關 / 自動：風扇
+//   B=1/0/A   手動開 / 關 / 自動：蜂鳴器（B=0 可在低水位時靜音）
+//   A         全部回到自動
 void handleSerialCommands() {
   while (Serial.available() > 0) {
     const char c = Serial.read();
@@ -180,13 +250,12 @@ void handleSerialCommands() {
     } else if (serialLine == "W=0") {
       simLowWater = false;
       Serial.println("Water level normal");
-    } else if (serialLine == "F=1") {
-      controlSetManualFan(true);
-      Serial.println("Manual fan ON");
-    } else if (serialLine == "F=0") {
-      controlSetManualFan(false);
-      Serial.println("Manual fan OFF");
-    } else {
+    } else if (serialLine == "A") {
+      setPumpManual(ManualMode::Auto);
+      setFanManual(ManualMode::Auto);
+      setBuzzerManual(ManualMode::Auto);
+      Serial.println("Manual: all back to auto");
+    } else if (!handleManualCommand(serialLine)) {
       Serial.println("Unknown command");
     }
     serialLine = "";
