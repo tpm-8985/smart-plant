@@ -33,16 +33,10 @@ constexpr unsigned long FIXED_WATER_MS = 3000UL;   // 固定澆水模式每輪�
 constexpr int MOISTURE_DRY    = 30;                // 開始補水的門檻 (%)
 constexpr int TARGET_MOISTURE = 55;                // 補水的目標濕度 (%)
 
-// 每輪澆水時間 = ADAPTIVE_MS_PER_PERCENT ×（目標濕度 − 平均濕度），並限制在最短與最長之間。
-// 係數依實測吸水速度決定：濕度 12–30% 時每澆 1 秒約上升 1.5%，
-// 為避免讀值延遲上升造成過量，每輪只補缺水量的約六成。
-constexpr unsigned long ADAPTIVE_MS_PER_PERCENT = 400UL;
-constexpr unsigned long ADAPTIVE_MIN_WATER_MS   = 2000UL;   // 水管需先充滿水，太短幾乎不會出水
-constexpr unsigned long ADAPTIVE_MAX_WATER_MS   = 10000UL;
-
-// 土壤非常乾時吸水很慢，一次澆太多會從表面流走，改用短脈衝先讓表層濕潤
-constexpr int           VERY_DRY_MOISTURE = 12;             // (%)
-constexpr unsigned long VERY_DRY_PULSE_MS = 3000UL;
+// 每輪澆水時間 = ADAPTIVE_BASE_MS + ADAPTIVE_RANGE_MS ×（目標濕度 − 目前濕度）÷ 目標濕度
+// 濕度越低澆越久：濕度 0% 時為 1 + 4 = 5 秒，接近目標時趨近 1 秒。
+constexpr unsigned long ADAPTIVE_BASE_MS  = 1000UL;   // 基本澆水時間
+constexpr unsigned long ADAPTIVE_RANGE_MS = 4000UL;   // 依缺水程度增加的最大時間
 
 // 澆水後等待水分滲透到感測器：至少等 SOAK_MIN_WAIT_MS，讀值平穩後結束；
 // 讀值一直不平穩時，最多等 SOAK_MAX_WAIT_MS。實測水分約需 1 分鐘才會到達感測器。
@@ -83,7 +77,7 @@ constexpr uint8_t SOIL_ADC_BITS    = 10;                          // 類比讀�
 constexpr long    SOIL_ADC_MAX     = (1L << SOIL_ADC_BITS) - 1;
 constexpr uint8_t SOIL_RAW_SAMPLES = 8;                           // 每次量測連續讀取並平均的次數
 constexpr int     SOIL_RAW_DRY     = 450;                         // 乾燥端點的原始讀值（0%）
-constexpr int     SOIL_RAW_WET     = 250;                         // 濕潤端點的原始讀值（100%）
+constexpr int     SOIL_RAW_WET     = 280;                         // 濕潤端點的原始讀值（100%）
 
 constexpr unsigned long SAMPLE_INTERVAL_MS = 1000UL;   // 每 1 秒量測一次
 
@@ -131,7 +125,6 @@ static_assert(SOIL_RAW_DRY > SOIL_RAW_WET, "SOIL_RAW_DRY must be greater than SO
 static_assert(SOIL_RAW_SAMPLES > 0, "SOIL_RAW_SAMPLES must be positive");
 static_assert(CONFIRM_SAMPLES > 0 && CONFIRM_SAMPLES <= STABLE_WINDOW,
               "CONFIRM_SAMPLES must be between 1 and STABLE_WINDOW");
-static_assert(ADAPTIVE_MIN_WATER_MS <= ADAPTIVE_MAX_WATER_MS, "Invalid adaptive watering range");
 static_assert(FIXED_WATER_MS > 0, "FIXED_WATER_MS must be positive");
 static_assert(SOAK_MIN_WAIT_MS <= SOAK_MAX_WAIT_MS, "SOAK_MIN_WAIT_MS must not exceed SOAK_MAX_WAIT_MS");
 static_assert(0 < MOISTURE_DRY && MOISTURE_DRY < TARGET_MOISTURE && TARGET_MOISTURE < MOISTURE_WET,

@@ -44,24 +44,16 @@ static void stopPumpAndFan() {
 
 // 計算本輪澆水時間（毫秒）
 //   固定模式：每輪固定 FIXED_WATER_MS
-//   自適應模式：
-//     1. 土壤非常乾時用短脈衝，讓表層先吸水
-//     2. 其他情況依缺水量計算：ADAPTIVE_MS_PER_PERCENT ×（目標 − 目前濕度），
-//        並限制在 ADAPTIVE_MIN_WATER_MS 到 ADAPTIVE_MAX_WATER_MS 之間
+//   自適應模式：ADAPTIVE_BASE_MS + ADAPTIVE_RANGE_MS ×（目標 − 目前濕度）÷ 目標
+//              濕度越低澆越久，接近目標時只澆基本時間
 static unsigned long calculateWateringDuration(int moisture) {
   if (WATERING_MODE == WateringMode::Fixed) {
     return FIXED_WATER_MS;
   }
 
-  if (moisture < VERY_DRY_MOISTURE) {
-    return VERY_DRY_PULSE_MS;
-  }
-
-  const long deficit = TARGET_MOISTURE - moisture;
-  unsigned long duration = ADAPTIVE_MS_PER_PERCENT * (unsigned long)max(deficit, 0L);
-  if (duration < ADAPTIVE_MIN_WATER_MS) duration = ADAPTIVE_MIN_WATER_MS;
-  if (duration > ADAPTIVE_MAX_WATER_MS) duration = ADAPTIVE_MAX_WATER_MS;
-  return duration;
+  long deficit = TARGET_MOISTURE - moisture;
+  if (deficit < 0) deficit = 0;
+  return ADAPTIVE_BASE_MS + ADAPTIVE_RANGE_MS * (unsigned long)deficit / TARGET_MOISTURE;
 }
 
 static void finishWatering(const char* reason, int moisture) {
