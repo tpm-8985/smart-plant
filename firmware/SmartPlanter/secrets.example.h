@@ -12,3 +12,7 @@
 #define ALERT_EMAIL_FROM     "sender@gmail.com"
 #define GOOGLE_APP_PASSWORD  "abcd efgh ijkl mnop"
 #define ALERT_EMAIL_TO       "receiver@gmail.com"
+
+// ThingSpeak：預設上傳到全組共用的 channel（Key 在 config.h），不用填。
+// 想改傳到自己的 channel 時才取消註解並填入 Write API Key；填 "" 則不上傳。
+// #define THINGSPEAK_WRITE_API_KEY "your-write-api-key"

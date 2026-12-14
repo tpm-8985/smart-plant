@@ -3,14 +3,19 @@
 // 狀態：
 //   IDLE      待機：依濕度決定是否澆水或風乾
 //   WATERING  澆水：水泵運轉，時間到或水位不足就停止
-//   SOAKING   等待滲透：水泵、風扇關閉，等水分到達感測器、讀值平穩後回到待機
-//   DRYING    風乾：土壤過濕時開啟風扇，濕度降低後關閉（遲滯）
-//   FAULT     感測器異常：水泵、風扇全部關閉，讀值恢復後先等待讀值穩定
+//   SOAKING   等待滲透：水泵、風扇關閉，固定等待 SOAK_WAIT_MS 後回到待機
+//   DRYING    風乾：土壤過濕時開啟風扇，濕度回到門檻以下就關閉
+//   FAULT     感測器異常：水泵、風扇全部關閉，讀值恢復後先等待滲透時間再回到待機
 //
-// 自適應澆水：
-//   連續 CONFIRM_SAMPLES 次讀值都低於 MOISTURE_DRY 時開始補水。每一輪依缺水量計算澆水時間，
-//   澆完後等待滲透再重新判斷，仍然連續低於 TARGET_MOISTURE 就再澆一輪；只要有讀值達到目標即停止。
-//   每輪只補缺水量的一部分、等水分滲透後再量，可避免讀值延遲上升造成澆水過量。
+// 澆水：
+//   濕度持續低於 MOISTURE_DRY 滿 PUMP_ON_DELAY_MS 才澆一輪。每輪依缺水量計算澆水時間，
+//   澆完等待 SOAK_WAIT_MS，回到待機後若仍持續低於門檻，再計時、再澆一輪；回到門檻以上即完成。
+//   連續澆滿 MAX_WATERING_ROUNDS 輪仍未達標時暫停自動澆水，避免感測器脫落時一直抽水。
+//
+// 風扇：
+//   濕度持續高於 MOISTURE_WET 滿 FAN_ON_DELAY_MS 才開風扇，降到 MOISTURE_WET（含）以下就關閉。
+//
+// 手動控制（Serial 指令）在 actuators.cpp 處理，會蓋過這裡的開關要求，狀態機本身照常運作。
 //
 // 所有計時都使用 millis()，不使用 delay()，確保安全檢查與通知能持續執行。
 #include "config.h"
@@ -30,11 +35,18 @@ static unsigned long wateringDurationMs = 0;  // 本輪澆水時間
 static uint8_t wateringRound = 0;             // 本次補水進行到第幾輪；0 表示未在補水
 static bool wateringPaused = false;           // 澆滿輪數仍未達目標，暫停自動澆水
 static unsigned long wateringPausedAt = 0;
-static bool manualFan = false;                // Serial 指令開啟的手動風扇（僅待機時有效）
+
+// 持續確認計時：待機中濕度開始低於 / 高於門檻的時間；中途回到門檻內就重新計時
+static bool dryPending = false;
+static unsigned long drySince = 0;
+static bool wetPending = false;
+static unsigned long wetSince = 0;
 
 static void enterState(ControlState nextState) {
   currentState = nextState;
   stateStartTime = millis();
+  dryPending = false;   // 換狀態後重新計時
+  wetPending = false;
 }
 
 static void stopPumpAndFan() {
@@ -44,24 +56,16 @@ static void stopPumpAndFan() {
 
 // 計算本輪澆水時間（毫秒）
 //   固定模式：每輪固定 FIXED_WATER_MS
-//   自適應模式：
-//     1. 土壤非常乾時用短脈衝，讓表層先吸水
-//     2. 其他情況依缺水量計算：ADAPTIVE_MS_PER_PERCENT ×（目標 − 目前濕度），
-//        並限制在 ADAPTIVE_MIN_WATER_MS 到 ADAPTIVE_MAX_WATER_MS 之間
+//   自適應模式：MIN +（MAX − MIN）×（目標 − 目前濕度）÷ 目標，越乾澆越久
 static unsigned long calculateWateringDuration(int moisture) {
   if (WATERING_MODE == WateringMode::Fixed) {
     return FIXED_WATER_MS;
   }
 
-  if (moisture < VERY_DRY_MOISTURE) {
-    return VERY_DRY_PULSE_MS;
-  }
-
-  const long deficit = TARGET_MOISTURE - moisture;
-  unsigned long duration = ADAPTIVE_MS_PER_PERCENT * (unsigned long)max(deficit, 0L);
-  if (duration < ADAPTIVE_MIN_WATER_MS) duration = ADAPTIVE_MIN_WATER_MS;
-  if (duration > ADAPTIVE_MAX_WATER_MS) duration = ADAPTIVE_MAX_WATER_MS;
-  return duration;
+  long percentage = ((long)(TARGET_MOISTURE - moisture) * 100L) / TARGET_MOISTURE;
+  percentage = constrain(percentage, 0L, 100L);
+  return ADAPTIVE_MIN_WATER_MS
+       + ((ADAPTIVE_MAX_WATER_MS - ADAPTIVE_MIN_WATER_MS) * (unsigned long)percentage) / 100UL;
 }
 
 static void finishWatering(const char* reason, int moisture) {
@@ -75,36 +79,35 @@ static void finishWatering(const char* reason, int moisture) {
 // 待機：依濕度決定下一步
 static void updateIdle(int moisture, unsigned long now) {
   pumpOff();
-  if (manualFan) fanOn();
-  else fanOff();
-
-  // 最近 CONFIRM_SAMPLES 次讀值是否都低於門檻（開機後資料不足時為 false）
-  const bool belowDry    = soilRecentAllBelow(MOISTURE_DRY);
-  const bool belowTarget = soilRecentAllBelow(TARGET_MOISTURE);
-
-  // 補水中且已不再連續低於目標：本次補水完成
-  if (wateringRound > 0 && !belowTarget) {
-    finishWatering("Watering done at ", moisture);
-  }
-
-  // 尚未補水時，要低於 MOISTURE_DRY 才開始；補水中則持續到達成 TARGET_MOISTURE
-  const bool needWater = (wateringRound > 0) ? belowTarget : belowDry;
+  fanOff();
 
   // 暫停期滿，允許重新嘗試自動澆水
   if (wateringPaused && now - wateringPausedAt >= WATERING_RETRY_MS) {
     wateringPaused = false;
   }
 
-  if (needWater && !wateringPaused) {
+  // ---------- 太乾：持續低於門檻滿 PUMP_ON_DELAY_MS 才澆水 ----------
+  if (moisture < MOISTURE_DRY) {
+    wetPending = false;
+    if (!dryPending) {
+      dryPending = true;
+      drySince = now;
+      return;
+    }
+    if (now - drySince < PUMP_ON_DELAY_MS || wateringPaused) {
+      return;
+    }
+
     // 已澆滿輪數仍未達目標：暫停自動澆水，避免感測器異常時一直抽水
     if (wateringRound >= MAX_WATERING_ROUNDS) {
       finishWatering("Watering paused (max rounds) at ", moisture);
       wateringPaused = true;
       wateringPausedAt = now;
+      dryPending = false;
       return;
     }
 
-    // 水位不足時不開泵，等補水後再繼續
+    // 水位不足時不開泵，等補水後再繼續（計時保留，補水後立即澆）
     if (!isPumpAllowed()) {
       return;
     }
@@ -126,10 +129,23 @@ static void updateIdle(int moisture, unsigned long now) {
     return;
   }
 
-  // 濕度過高且讀值平穩才開風扇；剛澆完水時讀值會暫時衝高，不能當成過濕
-  if (moisture > MOISTURE_WET && isMoistureStable()) {
-    fanOn();
-    enterState(STATE_DRYING);
+  // 回到門檻以上：補水完成
+  dryPending = false;
+  if (wateringRound > 0) {
+    finishWatering("Watering done at ", moisture);
+  }
+
+  // ---------- 太濕：持續高於門檻滿 FAN_ON_DELAY_MS 才開風扇 ----------
+  if (moisture > MOISTURE_WET) {
+    if (!wetPending) {
+      wetPending = true;
+      wetSince = now;
+    } else if (now - wetSince >= FAN_ON_DELAY_MS) {
+      fanOn();
+      enterState(STATE_DRYING);
+    }
+  } else {
+    wetPending = false;
   }
 }
 
@@ -138,13 +154,10 @@ void controlInit() {
   wateringDurationMs = 0;
   wateringRound = 0;
   wateringPaused = false;
-  manualFan = false;
+  dryPending = false;
+  wetPending = false;
   stateStartTime = millis();
   currentState = STATE_IDLE;
-}
-
-void controlSetManualFan(bool on) {
-  manualFan = on;
 }
 
 void controlUpdate(int moisture) {
@@ -160,7 +173,7 @@ void controlUpdate(int moisture) {
     return;
   }
 
-  // 讀值恢復：先等待讀值穩定，避免讀值時好時壞造成水泵反覆開關
+  // 讀值恢復：先等待一段時間，避免讀值時好時壞造成水泵反覆開關
   if (currentState == STATE_FAULT) {
     stopPumpAndFan();
     enterState(STATE_SOAKING);
@@ -180,25 +193,21 @@ void controlUpdate(int moisture) {
       }
       break;
 
-    case STATE_SOAKING: {
+    case STATE_SOAKING:
       stopPumpAndFan();
-      const unsigned long waited = now - stateStartTime;
-      if ((waited >= SOAK_MIN_WAIT_MS && isMoistureStable()) || waited >= SOAK_MAX_WAIT_MS) {
+      if (now - stateStartTime >= SOAK_WAIT_MS) {
         enterState(STATE_IDLE);
       }
       break;
-    }
 
-    case STATE_DRYING: {
+    case STATE_DRYING:
       pumpOff();
       fanOn();
-      // 遲滯：降到 MOISTURE_WET − DRYING_HYSTERESIS 以下才關風扇，避免在門檻附近頻繁開關
-      if (moisture <= MOISTURE_WET - DRYING_HYSTERESIS) {
+      if (moisture <= MOISTURE_WET) {
         fanOff();
         enterState(STATE_IDLE);
       }
       break;
-    }
 
     case STATE_FAULT:
       stopPumpAndFan();
@@ -206,9 +215,13 @@ void controlUpdate(int moisture) {
   }
 }
 
+// 狀態名稱；不含逗號與空白，可直接寫入 CSV
 const char* controlStateName() {
   switch (currentState) {
-    case STATE_IDLE:     return "IDLE";
+    case STATE_IDLE:
+      if (dryPending) return "IDLE_WAIT_WATER";   // 持續過乾計時中
+      if (wetPending) return "IDLE_WAIT_FAN";     // 持續過濕計時中
+      return "IDLE";
     case STATE_WATERING: return "WATERING";
     case STATE_SOAKING:  return "SOAKING";
     case STATE_DRYING:   return "DRYING";

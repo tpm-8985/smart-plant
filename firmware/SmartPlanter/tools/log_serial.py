@@ -10,14 +10,14 @@
 
 輸出檔案：
     run1.csv         每秒一列：電腦時間、開機後秒數、原始值、濕度、
-                     是否平穩、狀態、水泵、風扇、低水位
+                     是否平穩、狀態、水泵、風扇、低水位、Wi-Fi、手動設定
     run1_events.txt  其他訊息（每輪澆水時間、Wi-Fi、寄信等），附電腦時間
 """
 import argparse
 import csv
 from datetime import datetime
 
-HEADER = "time_s,raw,moisture,stable,state,pump,fan,low_water"
+HEADER = "time_s,raw,moisture,stable,state,pump,fan,low_water,wifi,manual"
 N_COLS = len(HEADER.split(","))
 
 
@@ -64,12 +64,13 @@ def main() -> None:
                     writer.writerow([now] + line.split(","))
                     f_csv.flush()   # 每列立即寫入，中途中斷也不會遺失
                     rows += 1
-                    t, raw_v, moist, stable, state, pump, fan, low = line.split(",")
+                    t, raw_v, moist, stable, state, pump, fan, low, wifi, manual = line.split(",")
                     print(f"[{rows}] {t}s | raw {raw_v} | moisture {moist}% | "
                           f"{'stable' if stable == '1' else 'changing'} | {state} | "
                           f"pump {'ON' if pump == '1' else 'off'} | "
                           f"fan {'ON' if fan == '1' else 'off'} | "
-                          f"low water {'YES' if low == '1' else 'no'}")
+                          f"low water {'YES' if low == '1' else 'no'} | "
+                          f"wifi {'ON' if wifi == '1' else 'OFF'} | manual {manual}")
                 else:
                     f_evt.write(f"{now}  {line}\n")
                     f_evt.flush()
