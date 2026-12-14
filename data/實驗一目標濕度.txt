@@ -1,0 +1,7 @@
+2026-12-14 19:59:15  Watering round 18, moisture 24%, water 3254 ms
+2026-12-14 20:00:19  Watering round 19, moisture 27%, water 3036 ms
+2026-12-14 20:01:23  Watering round 20, moisture 26%, water 3109 ms
+2026-12-14 20:02:26  Watering round 21, moisture 29%, water 2890 ms
+2026-12-14 20:03:29  Watering round 22, moisture 27%, water 3036 ms
+2026-12-14 20:04:32  Watering round 23, moisture 45%, water 1727 ms
+2026-12-14 20:05:42  Watering done at 56%, rounds 23
