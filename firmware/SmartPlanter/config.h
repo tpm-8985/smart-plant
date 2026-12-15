@@ -50,11 +50,14 @@ constexpr unsigned long WATERING_RETRY_MS   = 1800000UL;   // 30 分鐘
 
 // ============================================================
 // 過濕與風扇
-// 實測飽和土壤的讀值約 68%，因此過濕門檻設在 65%。
-// 濕度高於 MOISTURE_WET 且讀值平穩時開啟風扇，降到 MOISTURE_WET − DRYING_HYSTERESIS 以下才關閉。
+// 用最近 FAN_AVERAGE_SAMPLES 次讀值的平均判斷（每秒量一次，即最近 1 分鐘），避免單筆讀值跳動造成誤判。
+// 平均濕度達到 MOISTURE_WET 以上、且讀值平穩時開啟風扇，降到 MOISTURE_WET − DRYING_HYSTERESIS 以下才關閉。
+// 開、關使用不同門檻：實驗二開、關都在約 80%，讀值在門檻附近跳動，
+// 風扇第一次自動停止後的 8 小時內反覆開關約 185 次。
 // ============================================================
-constexpr int MOISTURE_WET      = 65;   // (%)
-constexpr int DRYING_HYSTERESIS = 5;    // (%)
+constexpr int     MOISTURE_WET        = 80;   // 開風扇的門檻 (%)
+constexpr int     DRYING_HYSTERESIS   = 5;    // 降到 80 − 5 = 75% 以下關風扇 (%)
+constexpr uint8_t FAN_AVERAGE_SAMPLES = 60;   // 即最近 60 秒
 
 // ============================================================
 // 腳位
@@ -129,3 +132,6 @@ static_assert(FIXED_WATER_MS > 0, "FIXED_WATER_MS must be positive");
 static_assert(SOAK_MIN_WAIT_MS <= SOAK_MAX_WAIT_MS, "SOAK_MIN_WAIT_MS must not exceed SOAK_MAX_WAIT_MS");
 static_assert(0 < MOISTURE_DRY && MOISTURE_DRY < TARGET_MOISTURE && TARGET_MOISTURE < MOISTURE_WET,
               "Thresholds must satisfy 0 < MOISTURE_DRY < TARGET_MOISTURE < MOISTURE_WET");
+static_assert(FAN_AVERAGE_SAMPLES > 0, "FAN_AVERAGE_SAMPLES must be positive");
+static_assert(DRYING_HYSTERESIS > 0 && MOISTURE_WET - DRYING_HYSTERESIS > TARGET_MOISTURE,
+              "Fan off threshold must be above TARGET_MOISTURE");

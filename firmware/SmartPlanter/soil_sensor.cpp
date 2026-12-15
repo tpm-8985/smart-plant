@@ -11,6 +11,12 @@ static uint8_t histCount = 0;   // 目前有效筆數
 static uint8_t histHead  = 0;   // 下一筆要寫入的位置
 static int lastRaw = -1;
 
+// 最近 FAN_AVERAGE_SAMPLES 次量測，用來計算風扇判斷用的平均濕度
+static int avgHistory[FAN_AVERAGE_SAMPLES];
+static uint8_t avgCount = 0;
+static uint8_t avgHead  = 0;
+static long    avgSum   = 0;
+
 void soilInit() {
 #if !SIMULATE_SENSORS
   analogReadResolution(SOIL_ADC_BITS);
@@ -53,6 +59,8 @@ int readSoilMoisture() {
   const int moisture = measureMoisture();
   if (moisture < 0) {
     histCount = 0;
+    avgCount = 0;
+    avgSum = 0;
     return -1;
   }
   history[histHead] = moisture;
@@ -60,7 +68,26 @@ int readSoilMoisture() {
   if (histCount < STABLE_WINDOW) {
     histCount++;
   }
+
+  // 平均用的紀錄：緩衝區已滿時先減掉最舊的一筆
+  if (avgCount == FAN_AVERAGE_SAMPLES) {
+    avgSum -= avgHistory[avgHead];
+  } else {
+    avgCount++;
+  }
+  avgHistory[avgHead] = moisture;
+  avgSum += moisture;
+  avgHead = (avgHead + 1) % FAN_AVERAGE_SAMPLES;
   return moisture;
+}
+
+// 最近 FAN_AVERAGE_SAMPLES 次讀值的平均濕度 (%)。
+// 資料不足（開機或讀值異常恢復後未滿 FAN_AVERAGE_SAMPLES 次）時回傳 -1。
+float soilRecentAverage() {
+  if (avgCount < FAN_AVERAGE_SAMPLES) {
+    return -1.0f;
+  }
+  return (float)avgSum / FAN_AVERAGE_SAMPLES;
 }
 
 int soilLastRaw() {
