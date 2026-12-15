@@ -118,9 +118,10 @@ static void updateIdle(int moisture, unsigned long now) {
     return;
   }
 
-  // 最近 1 分鐘的平均濕度達到門檻才開風扇；單筆讀值跳高或剛澆完水的短暫衝高會被平均掉
+  // 最近 1 分鐘的平均濕度達到門檻、且讀值平穩才開風扇：
+  // 平均可濾掉單筆讀值跳高，平穩判斷可排除剛澆完水時讀值衝高、回落的過程
   const float average = soilRecentAverage();
-  if (average >= MOISTURE_WET) {
+  if (average >= MOISTURE_WET && isMoistureStable()) {
     fanOn();
     enterState(STATE_DRYING);
   }

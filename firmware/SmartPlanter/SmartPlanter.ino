@@ -106,11 +106,11 @@ void updateAlerts(bool lowWater, int moisture) {
   if (sensorFault) sendAlert(ALERT_SENSOR_FAULT);
   else clearAlert(ALERT_SENSOR_FAULT);
 
-  // 過濕：與風扇使用相同的判斷，最近 1 分鐘的平均濕度達到門檻時通知，
+  // 過濕：與風扇使用相同的判斷，最近 1 分鐘的平均濕度達到門檻且讀值平穩時通知，
   // 降到關風扇的門檻以下才重置，避免平均濕度在門檻附近時重複寄信
   if (!sensorFault) {
     const float average = soilRecentAverage();
-    if (average >= MOISTURE_WET) sendAlert(ALERT_TOO_WET);
+    if (average >= MOISTURE_WET && isMoistureStable()) sendAlert(ALERT_TOO_WET);
     else if (average >= 0 && average <= MOISTURE_WET - DRYING_HYSTERESIS) clearAlert(ALERT_TOO_WET);
   }
 }
