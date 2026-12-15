@@ -118,8 +118,9 @@ static void updateIdle(int moisture, unsigned long now) {
     return;
   }
 
-  // 濕度過高且讀值平穩才開風扇；剛澆完水時讀值會暫時衝高，不能當成過濕
-  if (moisture > MOISTURE_WET && isMoistureStable()) {
+  // 最近 1 分鐘的平均濕度達到門檻才開風扇；單筆讀值跳高或剛澆完水的短暫衝高會被平均掉
+  const float average = soilRecentAverage();
+  if (average >= MOISTURE_WET) {
     fanOn();
     enterState(STATE_DRYING);
   }
@@ -184,8 +185,10 @@ void controlUpdate(int moisture) {
     case STATE_DRYING: {
       pumpOff();
       fanOn();
-      // 遲滯：降到 MOISTURE_WET − DRYING_HYSTERESIS 以下才關風扇，避免在門檻附近頻繁開關
-      if (moisture <= MOISTURE_WET - DRYING_HYSTERESIS) {
+      // 遲滯：最近 1 分鐘的平均濕度降到 MOISTURE_WET − DRYING_HYSTERESIS 以下才關風扇，
+      // 避免在門檻附近頻繁開關
+      const float average = soilRecentAverage();
+      if (average >= 0 && average <= MOISTURE_WET - DRYING_HYSTERESIS) {
         fanOff();
         enterState(STATE_IDLE);
       }

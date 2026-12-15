@@ -17,6 +17,7 @@ int  readSoilMoisture();                 // 量測一次並回傳濕度 0–100 
 int  soilLastRaw();                      // 最近一次量測的原始值
 bool soilRecentAllBelow(int threshold);  // 最近 CONFIRM_SAMPLES 次讀值是否每一次都低於 threshold
 bool isMoistureStable();                 // 最近 STABLE_WINDOW 次的讀值是否平穩
+float soilRecentAverage();               // 最近 FAN_AVERAGE_SAMPLES 次的平均濕度 (%)；資料不足時回傳 -1
 
 // ---------- 致動器 actuators.cpp ----------
 void actuatorsInit();          // 初始化，所有致動器設為關閉
